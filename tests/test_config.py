@@ -1,4 +1,4 @@
-"""A konfiguráció betöltésének tesztjei."""
+"""A konfiguráció betöltésének és validálásának tesztjei."""
 
 from __future__ import annotations
 
@@ -10,21 +10,23 @@ from core.config import CameraConfig, ConfigError, load_config
 
 BASE_CONFIG = """
 app:
-  name: "teszt"
+  name: "teszt rendszer"
   log_level: "DEBUG"
-capture:
-  target_fps: 5
-  rtsp_transport: "tcp"
-paths:
-  faces_dir: "faces"
+  log_file: "logs/teszt.log"
 cameras:
   - name: "bejarat"
-    host: "192.168.0.101"
+    rtsp_url: "rtsp://192.168.0.101:554/stream1"
     username: "${TEST_CAM_USER}"
     password: "${TEST_CAM_PASS}"
-  - name: "hatso"
+  - name: "udvar"
     enabled: false
-    host: "192.168.0.102"
+    rtsp_url: "rtsp://192.168.0.102:554/stream1"
+detection:
+  frame_sample_rate: 3
+  person_confidence: 0.7
+storage:
+  events_dir: "esemenyek"
+  faces_dir: "arcok"
 """
 
 
@@ -34,125 +36,221 @@ def write_config(tmp_path, content: str):
     return path
 
 
-def test_loads_cameras_and_expands_env(tmp_path, monkeypatch):
+def test_full_config_is_loaded(tmp_path, monkeypatch):
     monkeypatch.setenv("TEST_CAM_USER", "admin")
     monkeypatch.setenv("TEST_CAM_PASS", "titkos")
     config = load_config(write_config(tmp_path, BASE_CONFIG), env_path=None)
 
-    assert config.name == "teszt"
+    assert config.name == "teszt rendszer"
     assert config.log_level == "DEBUG"
-    assert config.capture.target_fps == 5
-    assert [camera.name for camera in config.cameras] == ["bejarat", "hatso"]
+    assert config.log_file == tmp_path / "logs" / "teszt.log"
+    assert [camera.name for camera in config.cameras] == ["bejarat", "udvar"]
     assert [camera.name for camera in config.enabled_cameras()] == ["bejarat"]
     assert config.get_camera("bejarat").username == "admin"
-    # A relatív útvonalak a config fájl mappájához képest oldódnak fel.
-    assert config.paths.faces_dir == tmp_path / "faces"
+    assert config.detection.frame_sample_rate == 3
+    assert config.detection.person_confidence == 0.7
+    # a meg nem adott detektálási értékek alapértelmezettek maradnak
+    assert config.detection.object_confidence == 0.4
+    # a relatív útvonalak a config fájl mappájához képest oldódnak fel
+    assert config.storage.events_dir == tmp_path / "esemenyek"
+    assert config.storage.known_faces_dir == tmp_path / "arcok" / "known"
+    assert config.storage.unknown_faces_dir == tmp_path / "arcok" / "unknown"
 
 
-def test_missing_env_variable_is_reported(tmp_path, monkeypatch):
-    monkeypatch.delenv("TEST_CAM_USER", raising=False)
+def test_directories_are_created(tmp_path, monkeypatch):
+    monkeypatch.setenv("TEST_CAM_USER", "admin")
     monkeypatch.setenv("TEST_CAM_PASS", "titkos")
-    with pytest.raises(ConfigError, match="TEST_CAM_USER"):
-        load_config(write_config(tmp_path, BASE_CONFIG), env_path=None)
+    config = load_config(write_config(tmp_path, BASE_CONFIG), env_path=None)
+
+    config.storage.ensure_directories()
+
+    assert (tmp_path / "esemenyek").is_dir()
+    assert (tmp_path / "arcok" / "known").is_dir()
+    assert (tmp_path / "arcok" / "unknown").is_dir()
 
 
-def test_env_default_is_used(tmp_path, monkeypatch):
-    monkeypatch.delenv("TEST_CAM_HOST", raising=False)
-    config = load_config(
-        write_config(
-            tmp_path,
-            """
-            app: {}
-            cameras:
-              - name: "kamera"
-                host: "${TEST_CAM_HOST:-10.0.0.5}"
-            """,
-        ),
-        env_path=None,
+def test_unknown_camera_lookup(tmp_path, monkeypatch):
+    monkeypatch.setenv("TEST_CAM_USER", "admin")
+    monkeypatch.setenv("TEST_CAM_PASS", "titkos")
+    config = load_config(write_config(tmp_path, BASE_CONFIG), env_path=None)
+    with pytest.raises(ConfigError, match="Ismeretlen kamera"):
+        config.get_camera("nincs_ilyen")
+
+
+class TestEnvironmentExpansion:
+    def test_missing_variable_is_reported(self, tmp_path, monkeypatch):
+        monkeypatch.delenv("TEST_CAM_USER", raising=False)
+        monkeypatch.setenv("TEST_CAM_PASS", "titkos")
+        with pytest.raises(ConfigError, match="TEST_CAM_USER"):
+            load_config(write_config(tmp_path, BASE_CONFIG), env_path=None)
+
+    def test_default_value_is_used(self, tmp_path, monkeypatch):
+        monkeypatch.delenv("TEST_CAM_HOST", raising=False)
+        config = load_config(
+            write_config(
+                tmp_path,
+                """
+                cameras:
+                  - name: "kamera"
+                    rtsp_url: "rtsp://${TEST_CAM_HOST:-10.0.0.5}:554/stream1"
+                """,
+            ),
+            env_path=None,
+        )
+        assert config.get_camera("kamera").rtsp_url == "rtsp://10.0.0.5:554/stream1"
+
+    def test_dotenv_file_is_loaded(self, tmp_path, monkeypatch):
+        monkeypatch.delenv("TEST_CAM_USER", raising=False)
+        monkeypatch.delenv("TEST_CAM_PASS", raising=False)
+        env_file = tmp_path / ".env"
+        env_file.write_text("TEST_CAM_USER=env_user\nTEST_CAM_PASS=env_pass\n", encoding="utf-8")
+
+        config = load_config(write_config(tmp_path, BASE_CONFIG), env_path=env_file)
+
+        assert config.get_camera("bejarat").username == "env_user"
+
+
+class TestValidation:
+    def test_missing_config_file(self, tmp_path):
+        with pytest.raises(ConfigError, match="nem található"):
+            load_config(tmp_path / "nincs.yaml", env_path=None)
+
+    def test_empty_camera_list_rejected(self, tmp_path):
+        with pytest.raises(ConfigError, match="cameras"):
+            load_config(write_config(tmp_path, "app: {}\ncameras: []\n"), env_path=None)
+
+    def test_duplicate_camera_names_rejected(self, tmp_path):
+        with pytest.raises(ConfigError, match="Duplikált"):
+            load_config(
+                write_config(
+                    tmp_path,
+                    """
+                    cameras:
+                      - name: "a"
+                        rtsp_url: "rtsp://1.2.3.4:554/stream1"
+                      - name: "a"
+                        rtsp_url: "rtsp://1.2.3.5:554/stream1"
+                    """,
+                ),
+                env_path=None,
+            )
+
+    def test_missing_rtsp_url_rejected(self, tmp_path):
+        with pytest.raises(ConfigError, match="rtsp_url kötelező"):
+            load_config(
+                write_config(tmp_path, 'cameras:\n  - name: "a"\n'), env_path=None
+            )
+
+    def test_bad_rtsp_scheme_rejected(self, tmp_path):
+        with pytest.raises(ConfigError, match="rtsp://"):
+            load_config(
+                write_config(
+                    tmp_path, 'cameras:\n  - name: "a"\n    rtsp_url: "http://1.2.3.4/kep"\n'
+                ),
+                env_path=None,
+            )
+
+    def test_unknown_camera_key_rejected(self, tmp_path):
+        with pytest.raises(ConfigError, match="ismeretlen kulcs"):
+            load_config(
+                write_config(
+                    tmp_path,
+                    """
+                    cameras:
+                      - name: "a"
+                        rtsp_url: "rtsp://1.2.3.4:554/stream1"
+                        elgepelt_kulcs: 1
+                    """,
+                ),
+                env_path=None,
+            )
+
+    def test_invalid_log_level_rejected(self, tmp_path):
+        with pytest.raises(ConfigError, match="log_level"):
+            load_config(
+                write_config(
+                    tmp_path,
+                    """
+                    app:
+                      log_level: "BESZELGETOS"
+                    cameras:
+                      - name: "a"
+                        rtsp_url: "rtsp://1.2.3.4:554/stream1"
+                    """,
+                ),
+                env_path=None,
+            )
+
+    @pytest.mark.parametrize(
+        ("key", "value"),
+        [
+            ("frame_sample_rate", 0),
+            ("frame_sample_rate", "sok"),
+            ("person_confidence", 1.5),
+            ("person_confidence", 0),
+            ("face_match_threshold", -0.2),
+            ("min_detection_interval_seconds", 0),
+        ],
     )
-    assert config.get_camera("kamera").host == "10.0.0.5"
+    def test_invalid_detection_values_rejected(self, tmp_path, key, value):
+        with pytest.raises(ConfigError, match=key):
+            load_config(
+                write_config(
+                    tmp_path,
+                    f"""
+                    detection:
+                      {key}: {value}
+                    cameras:
+                      - name: "a"
+                        rtsp_url: "rtsp://1.2.3.4:554/stream1"
+                    """,
+                ),
+                env_path=None,
+            )
+
+    def test_unknown_detection_key_rejected(self, tmp_path):
+        with pytest.raises(ConfigError, match="ismeretlen kulcs"):
+            load_config(
+                write_config(
+                    tmp_path,
+                    """
+                    detection:
+                      confidence: 0.5
+                    cameras:
+                      - name: "a"
+                        rtsp_url: "rtsp://1.2.3.4:554/stream1"
+                    """,
+                ),
+                env_path=None,
+            )
 
 
-def test_duplicate_camera_names_rejected(tmp_path):
-    with pytest.raises(ConfigError, match="Duplikált"):
-        load_config(
-            write_config(
-                tmp_path,
-                """
-                cameras:
-                  - name: "a"
-                    host: "1.2.3.4"
-                  - name: "a"
-                    host: "1.2.3.5"
-                """,
-            ),
-            env_path=None,
-        )
-
-
-def test_empty_camera_list_rejected(tmp_path):
-    with pytest.raises(ConfigError, match="cameras"):
-        load_config(write_config(tmp_path, "app: {}\ncameras: []\n"), env_path=None)
-
-
-def test_invalid_transport_rejected(tmp_path):
-    with pytest.raises(ConfigError, match="rtsp_transport"):
-        load_config(
-            write_config(
-                tmp_path,
-                """
-                capture:
-                  rtsp_transport: "sctp"
-                cameras:
-                  - name: "a"
-                    host: "1.2.3.4"
-                """,
-            ),
-            env_path=None,
-        )
-
-
-def test_missing_config_file(tmp_path):
-    with pytest.raises(ConfigError, match="nem található"):
-        load_config(tmp_path / "nincs.yaml", env_path=None)
-
-
-def test_dotenv_file_is_loaded(tmp_path, monkeypatch):
-    monkeypatch.delenv("TEST_CAM_USER", raising=False)
-    monkeypatch.delenv("TEST_CAM_PASS", raising=False)
-    env_file = tmp_path / ".env"
-    env_file.write_text("TEST_CAM_USER=env_user\nTEST_CAM_PASS=env_pass\n", encoding="utf-8")
-    config = load_config(write_config(tmp_path, BASE_CONFIG), env_path=env_file)
-    assert config.get_camera("bejarat").username == "env_user"
-
-
-class TestCameraSource:
-    def test_rtsp_url_is_built_from_parts(self):
+class TestCameraUrl:
+    def test_credentials_are_injected(self):
         camera = CameraConfig(
-            name="bejarat", host="192.168.0.101", username="admin", password="titkos"
+            name="a", rtsp_url="rtsp://10.0.0.1:554/stream1", username="admin", password="titkos"
         )
-        assert camera.build_source() == "rtsp://admin:titkos@192.168.0.101:554/stream1"
+        assert camera.build_url() == "rtsp://admin:titkos@10.0.0.1:554/stream1"
 
     def test_special_characters_are_escaped(self):
-        camera = CameraConfig(name="a", host="10.0.0.1", username="us er", password="p@ss/word")
-        assert camera.build_source() == "rtsp://us%20er:p%40ss%2Fword@10.0.0.1:554/stream1"
+        camera = CameraConfig(
+            name="a", rtsp_url="rtsp://10.0.0.1:554/stream1", username="us er", password="p@ss/word"
+        )
+        assert camera.build_url() == "rtsp://us%20er:p%40ss%2Fword@10.0.0.1:554/stream1"
 
-    def test_password_is_masked_in_logs(self):
-        camera = CameraConfig(name="a", host="10.0.0.1", username="admin", password="titkos")
-        assert camera.safe_source() == "rtsp://admin:***@10.0.0.1:554/stream1"
+    def test_url_with_credentials_is_kept(self):
+        camera = CameraConfig(
+            name="a", rtsp_url="rtsp://sajat:jelszo@10.0.0.1:554/stream1", username="admin"
+        )
+        assert camera.build_url() == "rtsp://sajat:jelszo@10.0.0.1:554/stream1"
 
-    def test_explicit_url_wins_over_host(self):
-        camera = CameraConfig(name="a", host="10.0.0.1", url="rtsp://mas/stream")
-        assert camera.build_source() == "rtsp://mas/stream"
+    def test_url_without_credentials_is_unchanged(self):
+        camera = CameraConfig(name="a", rtsp_url="rtsp://10.0.0.1:554/stream1")
+        assert camera.build_url() == "rtsp://10.0.0.1:554/stream1"
 
-    def test_source_wins_over_url(self):
-        camera = CameraConfig(name="a", url="rtsp://mas/stream", source="videos/teszt.mp4")
-        assert camera.build_source() == "videos/teszt.mp4"
-
-    def test_webcam_index_source(self):
-        camera = CameraConfig.from_dict({"name": "webkamera", "source": "0"}, 0)
-        assert camera.build_source() == 0
-
-    def test_missing_source_is_an_error(self):
-        with pytest.raises(ConfigError, match="bejarat"):
-            CameraConfig(name="bejarat").build_source()
+    def test_password_is_masked_for_logging(self):
+        camera = CameraConfig(
+            name="a", rtsp_url="rtsp://10.0.0.1:554/stream1", username="admin", password="titkos"
+        )
+        assert camera.safe_url() == "rtsp://admin:***@10.0.0.1:554/stream1"
+        assert "titkos" not in camera.safe_url()

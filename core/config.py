@@ -1,8 +1,15 @@
 """Konfiguráció betöltése YAML fájlból, környezeti változó feloldással.
 
-A projektben nincs hardcode-olt beállítás: minden érték a config.yaml-ből jön,
-a titkok (kamera felhasználónév/jelszó) pedig ``${VAR}`` hivatkozásokon
-keresztül a környezetből (.env) oldódnak fel.
+A projektben nincs hardcode-olt beállítás: minden érték a ``config.yaml``-ből
+jön, a titkok (kamera felhasználónév/jelszó) pedig ``${VALTOZO}``
+hivatkozásokon keresztül a környezetből (``.env``) oldódnak fel.
+
+A betöltés eredménye egy validált ``AppConfig`` dataclass fa:
+
+    AppConfig
+      ├─ cameras: list[CameraConfig]
+      ├─ detection: DetectionConfig
+      └─ storage: StorageConfig
 """
 
 from __future__ import annotations
@@ -12,22 +19,25 @@ import re
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any, Iterable
-from urllib.parse import quote
+from urllib.parse import quote, urlsplit, urlunsplit
 
 import yaml
 
-# ${VAR} vagy ${VAR:-alapertelmezes}
+# ${VALTOZO} vagy ${VALTOZO:-alapertelmezes}
 _ENV_PATTERN = re.compile(r"\$\{([A-Za-z_][A-Za-z0-9_]*)(?::-([^}]*))?\}")
 
-_VALID_TRANSPORTS = ("tcp", "udp")
+_LOG_LEVELS = ("DEBUG", "INFO", "WARNING", "ERROR", "CRITICAL")
 
 
 class ConfigError(Exception):
     """Hibás vagy hiányos konfiguráció."""
 
 
+# ---------------------------------------------------------------------------
+# Segédfüggvények
+# ---------------------------------------------------------------------------
 def _expand_env(value: str, *, where: str) -> str:
-    """``${VAR}`` hivatkozások feloldása egy string értékben."""
+    """``${VALTOZO}`` hivatkozások feloldása egy string értékben."""
 
     def replace(match: re.Match[str]) -> str:
         name, default = match.group(1), match.group(2)
@@ -55,176 +65,219 @@ def _expand_tree(node: Any, *, where: str = "config") -> Any:
     return node
 
 
-def _require(section: dict[str, Any], key: str, where: str) -> Any:
-    if key not in section:
-        raise ConfigError(f"Hiányzó kötelező kulcs: {where}.{key}")
-    return section[key]
+def _section(data: dict[str, Any], key: str) -> dict[str, Any]:
+    value = data.get(key) or {}
+    if not isinstance(value, dict):
+        raise ConfigError(f"A '{key}' szekciónak objektumnak kell lennie.")
+    return value
 
 
+def _reject_unknown(data: dict[str, Any], allowed: set[str], where: str) -> None:
+    unknown = set(data) - allowed
+    if unknown:
+        raise ConfigError(
+            f"{where}: ismeretlen kulcs(ok): {', '.join(sorted(unknown))}. "
+            f"Engedélyezett kulcsok: {', '.join(sorted(allowed))}"
+        )
+
+
+def _positive_number(data: dict[str, Any], key: str, default: float, where: str) -> float:
+    raw = data.get(key, default)
+    try:
+        value = float(raw)
+    except (TypeError, ValueError):
+        raise ConfigError(f"{where}.{key} számot vár, kapott: {raw!r}") from None
+    if value <= 0:
+        raise ConfigError(f"{where}.{key} pozitív szám legyen, kapott: {raw!r}")
+    return value
+
+
+def _confidence(data: dict[str, Any], key: str, default: float, where: str) -> float:
+    raw = data.get(key, default)
+    try:
+        value = float(raw)
+    except (TypeError, ValueError):
+        raise ConfigError(f"{where}.{key} számot vár, kapott: {raw!r}") from None
+    if not 0.0 < value <= 1.0:
+        raise ConfigError(f"{where}.{key} 0 és 1 közötti érték legyen, kapott: {raw!r}")
+    return value
+
+
+def _resolve_path(value: Any, base_dir: Path) -> Path:
+    path = Path(str(value)).expanduser()
+    return path if path.is_absolute() else base_dir / path
+
+
+# ---------------------------------------------------------------------------
+# Kamera
+# ---------------------------------------------------------------------------
 @dataclass(frozen=True)
 class CameraConfig:
-    """Egy kamera beállításai."""
+    """Egy kamera beállításai.
+
+    Az ``rtsp_url`` megadható hitelesítő adatokkal együtt, vagy nélkülük -
+    utóbbi esetben a ``username``/``password`` mezőkből épül be az URL-be.
+    """
 
     name: str
-    enabled: bool = True
-    host: str | None = None
-    port: int = 554
-    stream_path: str = "/stream1"
+    rtsp_url: str
     username: str | None = None
     password: str | None = None
-    url: str | None = None
-    source: str | int | None = None
-    resize_width: int | None = None
-    target_fps: float | None = None
+    enabled: bool = True
+    description: str = ""
 
-    @property
-    def display_name(self) -> str:
-        return self.name.replace("_", " ").title()
+    _ALLOWED_KEYS = {"name", "rtsp_url", "username", "password", "enabled", "description"}
 
-    def build_source(self) -> str | int:
-        """A cv2.VideoCapture-nek átadható forrás.
+    def build_url(self) -> str:
+        """A teljes, hitelesítő adatokkal kiegészített RTSP URL."""
+        parts = urlsplit(self.rtsp_url)
+        if parts.username or not self.username:
+            return self.rtsp_url
+        credentials = quote(self.username, safe="")
+        if self.password:
+            credentials += f":{quote(self.password, safe='')}"
+        host = parts.hostname or ""
+        if parts.port:
+            host = f"{host}:{parts.port}"
+        return urlunsplit(
+            (parts.scheme, f"{credentials}@{host}", parts.path, parts.query, parts.fragment)
+        )
 
-        Prioritás: ``source`` (teszt: fájl vagy webkamera index) > ``url`` >
-        ``host`` alapján összeállított RTSP URL.
-        """
-        if self.source is not None:
-            return self.source
-        if self.url:
-            return self.url
-        if not self.host:
-            raise ConfigError(
-                f"A(z) '{self.name}' kamerához meg kell adni a 'host', 'url' "
-                "vagy 'source' mezők valamelyikét."
-            )
-        credentials = ""
-        if self.username:
-            credentials = quote(self.username, safe="")
-            if self.password:
-                credentials += f":{quote(self.password, safe='')}"
-            credentials += "@"
-        path = self.stream_path if self.stream_path.startswith("/") else f"/{self.stream_path}"
-        return f"rtsp://{credentials}{self.host}:{self.port}{path}"
-
-    def safe_source(self) -> str:
-        """Naplózásra alkalmas forrás: a jelszó kimaszkolva."""
-        source = self.build_source()
-        if not isinstance(source, str):
-            return str(source)
-        return re.sub(r"(rtsp://[^:/@]+:)[^@]*(@)", r"\1***\2", source)
+    def safe_url(self) -> str:
+        """Naplózásra alkalmas URL: a jelszó kimaszkolva."""
+        return re.sub(r"(://[^:/@]+:)[^@]*(@)", r"\1***\2", self.build_url())
 
     @classmethod
-    def from_dict(cls, data: dict[str, Any], index: int) -> "CameraConfig":
+    def from_dict(cls, data: Any, index: int) -> "CameraConfig":
         where = f"cameras[{index}]"
         if not isinstance(data, dict):
-            raise ConfigError(f"{where}: kamera bejegyzésnek objektumnak kell lennie.")
-        name = str(_require(data, "name", where)).strip()
+            raise ConfigError(f"{where}: a kamera bejegyzésnek objektumnak kell lennie.")
+        _reject_unknown(data, cls._ALLOWED_KEYS, where)
+
+        name = str(data.get("name", "")).strip()
         if not name:
-            raise ConfigError(f"{where}.name nem lehet üres.")
+            raise ConfigError(f"{where}.name kötelező és nem lehet üres.")
 
-        unknown = set(data) - {
-            "name", "enabled", "host", "port", "stream_path", "username",
-            "password", "url", "source", "resize_width", "target_fps",
-        }
-        if unknown:
-            raise ConfigError(f"{where}: ismeretlen kulcs(ok): {', '.join(sorted(unknown))}")
-
-        source = data.get("source")
-        if isinstance(source, str) and source.isdigit():
-            source = int(source)
-
-        resize_width = data.get("resize_width")
-        if resize_width is not None:
-            resize_width = int(resize_width)
-            if resize_width <= 0:
-                raise ConfigError(f"{where}.resize_width pozitív egész legyen.")
-
-        target_fps = data.get("target_fps")
-        if target_fps is not None:
-            target_fps = float(target_fps)
-            if target_fps <= 0:
-                raise ConfigError(f"{where}.target_fps pozitív szám legyen.")
+        rtsp_url = str(data.get("rtsp_url", "")).strip()
+        if not rtsp_url:
+            raise ConfigError(f"{where}.rtsp_url kötelező (pl. rtsp://192.168.0.101:554/stream1).")
+        if not rtsp_url.startswith(("rtsp://", "rtsps://")):
+            raise ConfigError(f"{where}.rtsp_url 'rtsp://' vagy 'rtsps://' előtaggal kezdődjön.")
 
         return cls(
             name=name,
+            rtsp_url=rtsp_url,
+            username=data.get("username") or None,
+            password=data.get("password") or None,
             enabled=bool(data.get("enabled", True)),
-            host=data.get("host"),
-            port=int(data.get("port", 554)),
-            stream_path=str(data.get("stream_path", "/stream1")),
-            username=data.get("username"),
-            password=data.get("password"),
-            url=data.get("url"),
-            source=source,
-            resize_width=resize_width,
-            target_fps=target_fps,
+            description=str(data.get("description", "")),
         )
 
 
+# ---------------------------------------------------------------------------
+# Detektálás (a beállításokat a 2-3. fázis fogja használni)
+# ---------------------------------------------------------------------------
 @dataclass(frozen=True)
-class CaptureConfig:
-    """A stream olvasás globális beállításai."""
+class DetectionConfig:
+    """Detektálási beállítások.
 
-    target_fps: float = 10.0
-    rtsp_transport: str = "tcp"
-    open_timeout_seconds: float = 10.0
-    read_timeout_seconds: float = 15.0
-    reconnect_delay_seconds: float = 3.0
-    max_reconnect_delay_seconds: float = 60.0
-    stats_interval_seconds: float = 10.0
+    Az itteni értékeket a 2. (objektumfelismerés) és 3. (arcfelismerés)
+    fázis használja majd; most csak betöltjük és validáljuk őket.
+    """
+
+    frame_sample_rate: int = 5
+    object_confidence: float = 0.4
+    person_confidence: float = 0.5
+    animal_confidence: float = 0.4
+    face_confidence: float = 0.6
+    face_match_threshold: float = 0.5
+    min_detection_interval_seconds: float = 2.0
+
+    _ALLOWED_KEYS = {
+        "frame_sample_rate", "object_confidence", "person_confidence",
+        "animal_confidence", "face_confidence", "face_match_threshold",
+        "min_detection_interval_seconds",
+    }
 
     @classmethod
-    def from_dict(cls, data: dict[str, Any]) -> "CaptureConfig":
-        defaults = cls()
-        transport = str(data.get("rtsp_transport", defaults.rtsp_transport)).lower()
-        if transport not in _VALID_TRANSPORTS:
-            raise ConfigError(
-                f"capture.rtsp_transport értéke {_VALID_TRANSPORTS} egyike lehet, kapott: {transport}"
-            )
-        values: dict[str, Any] = {"rtsp_transport": transport}
-        for key in (
-            "target_fps", "open_timeout_seconds", "read_timeout_seconds",
-            "reconnect_delay_seconds", "max_reconnect_delay_seconds",
-            "stats_interval_seconds",
-        ):
-            raw = data.get(key, getattr(defaults, key))
-            number = float(raw)
-            if number <= 0:
-                raise ConfigError(f"capture.{key} pozitív szám legyen, kapott: {raw}")
-            values[key] = number
-        if values["max_reconnect_delay_seconds"] < values["reconnect_delay_seconds"]:
-            raise ConfigError(
-                "capture.max_reconnect_delay_seconds nem lehet kisebb, mint "
-                "capture.reconnect_delay_seconds."
-            )
-        return cls(**values)
-
-
-@dataclass(frozen=True)
-class PathsConfig:
-    """Adatkönyvtárak (a későbbi fázisok ide mentenek)."""
-
-    faces_dir: Path = Path("faces")
-    events_dir: Path = Path("events")
-    snapshots_dir: Path = Path("snapshots")
-
-    def ensure(self) -> None:
-        for path in (self.faces_dir, self.events_dir, self.snapshots_dir):
-            path.mkdir(parents=True, exist_ok=True)
-
-    @classmethod
-    def from_dict(cls, data: dict[str, Any], base_dir: Path) -> "PathsConfig":
+    def from_dict(cls, data: dict[str, Any]) -> "DetectionConfig":
+        where = "detection"
+        _reject_unknown(data, cls._ALLOWED_KEYS, where)
         defaults = cls()
 
-        def resolve(key: str) -> Path:
-            raw = Path(str(data.get(key, getattr(defaults, key))))
-            return raw if raw.is_absolute() else (base_dir / raw)
+        raw_rate = data.get("frame_sample_rate", defaults.frame_sample_rate)
+        try:
+            frame_sample_rate = int(raw_rate)
+        except (TypeError, ValueError):
+            raise ConfigError(f"{where}.frame_sample_rate egész számot vár, kapott: {raw_rate!r}") from None
+        if frame_sample_rate < 1:
+            raise ConfigError(
+                f"{where}.frame_sample_rate legalább 1 legyen (1 = minden képkocka), kapott: {raw_rate!r}"
+            )
 
         return cls(
-            faces_dir=resolve("faces_dir"),
-            events_dir=resolve("events_dir"),
-            snapshots_dir=resolve("snapshots_dir"),
+            frame_sample_rate=frame_sample_rate,
+            object_confidence=_confidence(data, "object_confidence", defaults.object_confidence, where),
+            person_confidence=_confidence(data, "person_confidence", defaults.person_confidence, where),
+            animal_confidence=_confidence(data, "animal_confidence", defaults.animal_confidence, where),
+            face_confidence=_confidence(data, "face_confidence", defaults.face_confidence, where),
+            face_match_threshold=_confidence(
+                data, "face_match_threshold", defaults.face_match_threshold, where
+            ),
+            min_detection_interval_seconds=_positive_number(
+                data, "min_detection_interval_seconds", defaults.min_detection_interval_seconds, where
+            ),
         )
 
 
+# ---------------------------------------------------------------------------
+# Mentési útvonalak
+# ---------------------------------------------------------------------------
+@dataclass(frozen=True)
+class StorageConfig:
+    """Mentési útvonalak és adatbázis elérés.
+
+    A relatív útvonalak a ``config.yaml`` mappájához képest oldódnak fel.
+    """
+
+    database_url: str = "sqlite:///data/surveillance.db"
+    events_dir: Path = Path("events")
+    faces_dir: Path = Path("faces")
+    known_faces_dir: Path = Path("faces/known")
+    unknown_faces_dir: Path = Path("faces/unknown")
+
+    _ALLOWED_KEYS = {
+        "database_url", "events_dir", "faces_dir", "known_faces_dir", "unknown_faces_dir",
+    }
+
+    @property
+    def directories(self) -> tuple[Path, ...]:
+        return (self.events_dir, self.faces_dir, self.known_faces_dir, self.unknown_faces_dir)
+
+    def ensure_directories(self) -> None:
+        """Létrehozza a hiányzó mentési mappákat."""
+        for directory in self.directories:
+            directory.mkdir(parents=True, exist_ok=True)
+
+    @classmethod
+    def from_dict(cls, data: dict[str, Any], base_dir: Path) -> "StorageConfig":
+        _reject_unknown(data, cls._ALLOWED_KEYS, "storage")
+        defaults = cls()
+        faces_dir = _resolve_path(data.get("faces_dir", defaults.faces_dir), base_dir)
+        return cls(
+            database_url=str(data.get("database_url", defaults.database_url)),
+            events_dir=_resolve_path(data.get("events_dir", defaults.events_dir), base_dir),
+            faces_dir=faces_dir,
+            known_faces_dir=_resolve_path(data.get("known_faces_dir", faces_dir / "known"), base_dir),
+            unknown_faces_dir=_resolve_path(
+                data.get("unknown_faces_dir", faces_dir / "unknown"), base_dir
+            ),
+        )
+
+
+# ---------------------------------------------------------------------------
+# Teljes konfiguráció
+# ---------------------------------------------------------------------------
 @dataclass(frozen=True)
 class AppConfig:
     """A betöltött teljes konfiguráció."""
@@ -232,8 +285,10 @@ class AppConfig:
     name: str
     log_level: str
     log_file: Path | None
-    capture: CaptureConfig
-    paths: PathsConfig
+    log_max_bytes: int
+    log_backup_count: int
+    detection: DetectionConfig
+    storage: StorageConfig
     cameras: list[CameraConfig] = field(default_factory=list)
     config_path: Path | None = None
 
@@ -249,7 +304,7 @@ class AppConfig:
 
 
 def _load_dotenv(path: Path) -> None:
-    """.env betöltése, ha elérhető a python-dotenv; egyébként egyszerű parser."""
+    """``.env`` betöltése, ha elérhető a python-dotenv; egyébként egyszerű parser."""
     if not path.exists():
         return
     try:
@@ -265,9 +320,7 @@ def _load_dotenv(path: Path) -> None:
         if not line or line.startswith("#") or "=" not in line:
             continue
         key, _, value = line.partition("=")
-        key = key.strip()
-        value = value.strip().strip('"').strip("'")
-        os.environ.setdefault(key, value)
+        os.environ.setdefault(key.strip(), value.strip().strip('"').strip("'"))
 
 
 def _check_duplicate_names(cameras: Iterable[CameraConfig]) -> None:
@@ -282,12 +335,18 @@ def load_config(
     config_path: str | Path = "config.yaml",
     env_path: str | Path | None = ".env",
 ) -> AppConfig:
-    """Betölti és validálja a konfigurációt."""
+    """Betölti és validálja a konfigurációt.
+
+    :param config_path: a YAML konfiguráció útvonala
+    :param env_path: a ``.env`` fájl útvonala (``None`` = ne töltsük be)
+    :raises ConfigError: hiányzó fájl, hibás érték vagy hiányzó env változó esetén
+    """
     config_path = Path(config_path).expanduser()
     if not config_path.exists():
         raise ConfigError(
             f"A konfigurációs fájl nem található: {config_path}. "
-            "Másold le a config.example.yaml fájlt config.yaml néven."
+            "A projekt gyökerében lévő config.yaml sablonból indulj ki, "
+            "vagy add meg a --config kapcsolóval a helyes útvonalat."
         )
 
     if env_path is not None:
@@ -301,41 +360,30 @@ def load_config(
     data = _expand_tree(raw)
     base_dir = config_path.resolve().parent
 
-    app_section = data.get("app") or {}
-    if not isinstance(app_section, dict):
-        raise ConfigError("Az 'app' szekciónak objektumnak kell lennie.")
+    app_section = _section(data, "app")
+    log_level = str(app_section.get("log_level", "INFO")).upper()
+    if log_level not in _LOG_LEVELS:
+        raise ConfigError(
+            f"Érvénytelen app.log_level: {log_level}. Lehetséges értékek: {', '.join(_LOG_LEVELS)}"
+        )
 
     log_file_raw = app_section.get("log_file")
-    log_file: Path | None = None
-    if log_file_raw:
-        candidate = Path(str(log_file_raw))
-        log_file = candidate if candidate.is_absolute() else base_dir / candidate
-
-    capture_section = data.get("capture") or {}
-    if not isinstance(capture_section, dict):
-        raise ConfigError("A 'capture' szekciónak objektumnak kell lennie.")
-
-    paths_section = data.get("paths") or {}
-    if not isinstance(paths_section, dict):
-        raise ConfigError("A 'paths' szekciónak objektumnak kell lennie.")
+    log_file = _resolve_path(log_file_raw, base_dir) if log_file_raw else None
 
     cameras_section = data.get("cameras")
     if not isinstance(cameras_section, list) or not cameras_section:
         raise ConfigError("A 'cameras' szekcióban legalább egy kamerát meg kell adni.")
-
     cameras = [CameraConfig.from_dict(item, idx) for idx, item in enumerate(cameras_section)]
     _check_duplicate_names(cameras)
-
-    log_level = str(app_section.get("log_level", "INFO")).upper()
-    if log_level not in {"DEBUG", "INFO", "WARNING", "ERROR", "CRITICAL"}:
-        raise ConfigError(f"Érvénytelen app.log_level: {log_level}")
 
     return AppConfig(
         name=str(app_section.get("name", "camera-facedetect")),
         log_level=log_level,
         log_file=log_file,
-        capture=CaptureConfig.from_dict(capture_section),
-        paths=PathsConfig.from_dict(paths_section, base_dir),
+        log_max_bytes=int(app_section.get("log_max_bytes", 5_000_000)),
+        log_backup_count=int(app_section.get("log_backup_count", 3)),
+        detection=DetectionConfig.from_dict(_section(data, "detection")),
+        storage=StorageConfig.from_dict(_section(data, "storage"), base_dir),
         cameras=cameras,
         config_path=config_path,
     )

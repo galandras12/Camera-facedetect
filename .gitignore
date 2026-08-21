@@ -219,9 +219,8 @@ __marimo__/
 
 # Kamerarendszer: futásidőben keletkező adatok
 logs/
-snapshots/
+data/
 faces/known/*
 faces/unknown/*
 events/*
 !**/.gitkeep
-samples/

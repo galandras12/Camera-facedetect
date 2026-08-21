@@ -1,27 +1,24 @@
 # Otthoni kamera-megfigyelő rendszer
 
 Saját gépen futtatható, Python alapú megfigyelő rendszer TAPO IP kamerákhoz.
-A cél: több kamera RTSP streamjének egyidejű feldolgozása valós idejű objektum-,
+Cél: több kamera RTSP streamjének egyidejű feldolgozása valós idejű objektum-,
 állat- és személyfelismeréssel, arcfelismeréssel és arcmentéssel, webes felületen.
 
-A rendszer 7 fázisban épül fel. **Jelenlegi állapot: 1. fázis kész.**
+A rendszer 7 fázisban épül fel. **Jelenlegi állapot: 1. fázis (alapváz) kész.**
 
-| Fázis | Tartalom | Állapot |
-|-------|----------|---------|
-| 1 | Projektváz, konfigurációkezelés, RTSP stream olvasás több kamerával | ✅ kész |
-| 2–7 | Objektumfelismerés, arcfelismerés, adatbázis, webes felület, események | tervezett |
+## 1. fázis - mit tartalmaz
 
-## 1. fázis - mit tud most
+- Teljes mappastruktúra a tervezett rétegek szerint
+- `config.yaml` sablon: kameralista, detektálási beállítások, mentési útvonalak
+- `.env.example` az érzékeny adatokhoz (jelszó nem kerül a gitbe)
+- Config betöltő modul (yaml + dataclass), teljes validációval
+- Naplózás konzolra és forgatott naplófájlba, szintekkel
+- `requirements.txt` az eddig ismert függőségekkel
+- Modul stubok docstringgel, hogy látszódjon a tervezett interfész
+- `main.py`, ami betölti a configot, elindítja a naplózást és összegzést ír ki
 
-- Konfiguráció külső `config.yaml` fájlból, titkok `.env`-ből (`${VALTOZO}` feloldás)
-- Tetszőleges számú kamera, kameránként külön beállításokkal
-- RTSP stream olvasása kameránként külön szálon, mindig a legfrissebb képkockával
-- Automatikus újracsatlakozás exponenciális visszalépéssel, ha egy kamera elérhetetlen
-- Célzott FPS (a dekóder puffere folyamatosan ürül, csak a szükséges kockák dekódolódnak)
-- Naplózás konzolra és fájlba, állapotjelentés kameránként (FPS, képkockák, újracsatlakozások)
-- Tesztelhetőség valódi kamera nélkül, videófájlból vagy webkamerából
-
-Felismerés, adatbázis és webes felület **még nincs** - azok a következő fázisok.
+**Nincs még benne:** kamerakapcsolódás, detektálás, adatbázis, webszerver -
+ezek a következő fázisokban jönnek.
 
 ## Telepítés
 
@@ -33,38 +30,28 @@ pip install -r requirements.txt
 cp .env.example .env               # ide jönnek a kamera hozzáférési adatok
 ```
 
-Ezután szerkeszd a `.env` fájlt (kamera IP, felhasználónév, jelszó) és a
-`config.yaml` fájlt (hány kamera van, melyik legyen bekapcsolva).
+Az 1. fázis futásához elég a `PyYAML` és a `python-dotenv`; a
+`requirements.txt` a későbbi fázisok ismert csomagjait is tartalmazza.
 
-> A TAPO kamerákhoz a TAPO appban kell létrehozni egy „Kamera fiók”-ot
-> (Beállítások → Speciális beállítások → Kamera fiók). Az RTSP útvonalak:
-> `/stream1` (HD) és `/stream2` (kisebb felbontás).
-
-## Használat
+## Futtatás
 
 ```bash
-python main.py list                    # a konfigurált kamerák kiírása
-python main.py test                    # egy képkocka minden engedélyezett kameráról
-python main.py test --camera bejarat   # csak egy kamera tesztelése
-python main.py run                     # folyamatos streamelés (Ctrl+C = leállítás)
-python main.py run --duration 30       # 30 másodperces futás
+python main.py
 ```
 
-Hasznos kapcsolók: `--config <fájl>`, `--env <fájl>`, `test --no-save`.
+Kapcsolók: `--config <fájl>` (alapértelmezés: `config.yaml`),
+`--env <fájl>` (alapértelmezés: `.env`), `--log-level DEBUG|INFO|WARNING|ERROR|CRITICAL`.
 
-A `test` parancs a `paths.snapshots_dir` mappába menti a képet, így ellenőrizhető,
-hogy tényleg a kamera képe érkezik-e.
+Sikeres futás esetén a kimenetben szerepel:
 
-### Tesztelés valódi kamera nélkül
-
-```bash
-python scripts/make_test_video.py samples/test.mp4
+```
+Rendszer inicializálva, 2 kamera konfigurálva
 ```
 
-Ezután a `config.yaml`-ben állítsd a `teszt` kamera `enabled` értékét `true`-ra
-(`source: "samples/test.mp4"`). Webkamerával: `source: 0`.
+A kilépési kód `0`. Hibás vagy hiányzó konfiguráció esetén `2`, ha a mentési
+mappák nem hozhatók létre, `3`.
 
-### Automata tesztek
+### Tesztek
 
 ```bash
 python -m pytest tests -q
@@ -73,14 +60,13 @@ python -m pytest tests -q
 ## Projektstruktúra
 
 ```
-capture/     kamerastream kezelés (RTSP olvasás, újracsatlakozás, több kamera)
+capture/     kamerastream kezelés         (stub - 2. fázis)
+detection/   YOLO + arcfelismerés         (stub - 2-3. fázis)
+storage/     DB modellek, fájlmentés      (stub - 4. fázis)
+web/         FastAPI app, templates, static (stub - 5. fázis)
 core/        konfiguráció betöltés, naplózás
-detection/   YOLO + arcfelismerés          (2-3. fázis)
-storage/     DB modellek, fájlmentés       (4. fázis)
-web/         FastAPI app, templates, static (5. fázis)
 faces/       mentett arcok (known/unknown)
 events/      mentett esemény-képek
-scripts/     segédszkriptek
 tests/       automata tesztek
 config.yaml  konfiguráció
 main.py      belépési pont
@@ -88,27 +74,39 @@ main.py      belépési pont
 
 ## Konfiguráció
 
-Minden beállítás a `config.yaml`-ben van, magyarázó kommentekkel. A fontosabbak:
+Minden beállítás a `config.yaml`-ben van, magyarázó kommentekkel. A titkok
+`${VALTOZO}` hivatkozással a `.env`-ből oldódnak fel; a `${VALTOZO:-alapertek}`
+forma alapértelmezést is megad. A jelszavak soha nem kerülnek a naplóba,
+az URL maszkolva jelenik meg (`rtsp://admin:***@...`).
 
 | Kulcs | Jelentés |
 |-------|----------|
-| `capture.target_fps` | másodpercenként feldolgozott képkockák száma |
-| `capture.rtsp_transport` | `tcp` (stabilabb) vagy `udp` |
-| `capture.read_timeout_seconds` | ennyi képkocka nélküli másodperc után újracsatlakozás |
-| `capture.reconnect_delay_seconds` | első újracsatlakozási várakozás (majd duplázódik) |
-| `cameras[].host/port/stream_path` | ebből épül fel az RTSP URL |
-| `cameras[].username/password` | `${VALTOZO}` formában, a `.env`-ből |
-| `cameras[].url` | teljes RTSP URL, ha nem a host/port formát használod |
-| `cameras[].source` | fájl vagy webkamera index (teszteléshez) |
-| `cameras[].resize_width` | feldolgozás előtti átméretezés szélessége |
+| `app.log_level` | naplózási szint |
+| `app.log_file` | naplófájl útvonala (üres = csak konzol) |
+| `app.log_max_bytes` / `app.log_backup_count` | naplóforgatás mérethatára és megőrzött fájlok |
+| `cameras[].name` | egyedi kameranév |
+| `cameras[].rtsp_url` | RTSP URL (hitelesítés nélkül is megadható) |
+| `cameras[].username` / `password` | hitelesítés, `${VALTOZO}` formában |
+| `cameras[].enabled` | a kamera aktív-e |
+| `detection.frame_sample_rate` | minden hányadik képkockát dolgozzuk fel |
+| `detection.*_confidence` | felismerési küszöbök (0-1) |
+| `detection.face_match_threshold` | ennél nagyobb hasonlóság = ismert személy |
+| `detection.min_detection_interval_seconds` | azonos esemény újramentésének minimális időköze |
+| `storage.database_url` | SQLite adatbázis elérése |
+| `storage.events_dir` | esemény-képek mappája |
+| `storage.faces_dir` / `known_faces_dir` / `unknown_faces_dir` | arcképek mappái |
 
-A jelszavak soha nem kerülnek a naplóba: a napló a maszkolt URL-t írja ki.
+> A TAPO kamerákhoz a TAPO appban kell létrehozni egy „Kamera fiók"-ot
+> (Beállítások → Speciális beállítások → Kamera fiók). Az RTSP útvonalak:
+> `/stream1` (HD) és `/stream2` (kisebb felbontás).
 
-## Hibakeresés
+## Fázisok
 
-| Tünet | Teendő |
-|-------|--------|
-| `Hiányzó környezeti változó` | nincs `.env`, vagy hiányzik belőle egy változó |
-| `Nem sikerült csatlakozni` | IP/jelszó ellenőrzése, RTSP engedélyezve van-e a kamerán |
-| Szaggatott kép, sok újracsatlakozás | `rtsp_transport: tcp`, kisebb `target_fps`, vagy `/stream2` |
-| Magas CPU-használat | kisebb `target_fps`, `resize_width` beállítása |
+| Fázis | Tartalom | Állapot |
+|-------|----------|---------|
+| 1 | Alapváz: struktúra, konfiguráció, naplózás, stubok | ✅ kész |
+| 2 | Kamerastream olvasás + YOLOv8 objektumfelismerés | tervezett |
+| 3 | Arcfelismerés és arcmentés (known / unknown) | tervezett |
+| 4 | SQLite + SQLAlchemy adatmodellek, esemény- és fájlmentés | tervezett |
+| 5 | FastAPI webes felület, MJPEG élőkép | tervezett |
+| 6-7 | Több kamera párhuzamos futtatása, finomhangolás | tervezett |

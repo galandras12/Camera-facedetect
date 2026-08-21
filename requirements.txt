@@ -1,8 +1,17 @@
-# 1. fázis - stream kezelés és konfiguráció
-opencv-python==4.10.0.84
-numpy==1.26.4
+# --- 1. fázis: alapváz -----------------------------------------------------
 PyYAML==6.0.2
 python-dotenv==1.0.1
 
-# Fejlesztéshez / teszteléshez
+# --- Előre ismert függőségek a következő fázisokhoz ------------------------
+opencv-python==4.10.0.84      # kamerastream kezelés (2. fázis)
+numpy==1.26.4                 # az opencv függősége, rögzített verzióval
+SQLAlchemy==2.0.35            # adatmodellek (4. fázis)
+fastapi==0.115.0              # webes felület (5. fázis)
+uvicorn[standard]==0.30.6     # ASGI szerver (5. fázis)
+jinja2==3.1.4                 # HTML sablonok (5. fázis)
+
+# --- Fejlesztés / tesztelés ------------------------------------------------
 pytest==8.3.3
+
+# A YOLO (ultralytics) és az arcfelismerő (insightface / face_recognition)
+# csomagok a 2. és 3. fázisban kerülnek ide.
