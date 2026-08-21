@@ -78,6 +78,7 @@ main { max-width: 1400px; margin: 1.5rem auto 0; }
 }
 
 .tile__name { font-weight: 600; }
+.tile__objects { color: #ffd700; font-size: 0.85rem; }
 .tile__description { color: var(--muted); font-size: 0.85rem; margin-left: auto; }
 
 footer {

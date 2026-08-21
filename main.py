@@ -6,6 +6,7 @@ ami a config.yaml összes engedélyezett kamerájának élő képét kiszolgálj
     python main.py                    # webszerver indítása minden kamerával
     python main.py --check            # csak a konfiguráció ellenőrzése
     python main.py --check-cameras    # kamerakapcsolatok tesztelése, szerver nélkül
+    python main.py --check-model      # a YOLO modell betöltésének ellenőrzése
 """
 
 from __future__ import annotations
@@ -22,7 +23,7 @@ logger = get_logger("main")
 def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
     parser = argparse.ArgumentParser(
         prog="main.py",
-        description="Otthoni kamera-megfigyelő rendszer (3. fázis: több kamera élő képe weben)",
+        description="Otthoni kamera-megfigyelő rendszer (4. fázis: több kamera + YOLOv8 felismerés)",
     )
     parser.add_argument("--config", default="config.yaml", help="konfigurációs fájl útvonala")
     parser.add_argument("--env", default=".env", help=".env fájl útvonala")
@@ -35,6 +36,11 @@ def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
     parser.add_argument("--port", type=int, help="a web.port felülírása")
     parser.add_argument(
         "--check", action="store_true", help="csak a konfigurációt tölti be és összegzést ír ki"
+    )
+    parser.add_argument(
+        "--check-model",
+        action="store_true",
+        help="betölti a YOLO modellt és kiírja a figyelt osztályokat, majd kilép",
     )
     parser.add_argument(
         "--check-cameras",
@@ -70,6 +76,28 @@ def log_startup_summary(config: AppConfig) -> None:
         config.capture.reconnect_delay_seconds,
         config.capture.resize_width or "eredeti",
     )
+    detection = config.detection
+    if detection.enabled:
+        logger.info(
+            "Detektálás: %s (%s) | osztályok: %s | minden %d. képkocka | küszöbök: "
+            "személy %.2f, állat %.2f, objektum %.2f",
+            detection.model_path,
+            detection.device,
+            ", ".join(detection.classes),
+            detection.frame_sample_rate,
+            detection.person_confidence,
+            detection.animal_confidence,
+            detection.object_confidence,
+        )
+        overrides = detection.class_thresholds
+        if overrides:
+            logger.info(
+                "Osztályonkénti küszöb felülírás: %s",
+                ", ".join(f"{label} {value:.2f}" for label, value in sorted(overrides.items())),
+            )
+    else:
+        logger.info("Detektálás: kikapcsolva (detection.enabled: false)")
+
     if config.log_file:
         logger.info("Napló: %s", config.log_file)
 
@@ -108,6 +136,32 @@ def check_cameras(config: AppConfig) -> int:
     return 1 if failures else 0
 
 
+def check_model(config: AppConfig) -> int:
+    """Betölti a YOLO modellt, és kiírja, mely osztályokat figyeli."""
+    from detection import ObjectDetector
+    from detection.object_detector import DetectorError, category_for
+
+    if not config.detection.enabled:
+        logger.warning("A detektálás ki van kapcsolva (detection.enabled: false).")
+        return 0
+
+    logger.info("Modell betöltése: %s (%s)", config.detection.model_path, config.detection.device)
+    try:
+        ObjectDetector(config.detection).load()
+    except DetectorError as error:
+        logger.error("SIKERTELEN - %s", error)
+        return 1
+
+    for label in config.detection.classes:
+        category = category_for(label)
+        logger.info(
+            "  %-10s kategória: %-7s küszöb: %.2f",
+            label, category, config.detection.confidence_for(label, category),
+        )
+    logger.info("SIKERES - a modell betöltődött és a figyelt osztályok feloldva.")
+    return 0
+
+
 def serve(config: AppConfig, host: str | None, port: int | None) -> int:
     """Elindítja a webszervert az élő képpel."""
     import uvicorn
@@ -126,7 +180,11 @@ def serve(config: AppConfig, host: str | None, port: int | None) -> int:
             "  MJPEG stream - %s: http://%s:%d/stream/%s",
             camera.name, display_host, bind_port, camera.name,
         )
-    logger.info("Leállítás: Ctrl+C (minden kameraszál rendezetten leáll)")
+    if config.detection.enabled:
+        logger.info(
+            "Felismerés: kameránként külön szálon, %s modellel", config.detection.model_path
+        )
+    logger.info("Leállítás: Ctrl+C (minden kamera- és detektáló szál rendezetten leáll)")
 
     # log_config=None: a saját naplózási beállításunkat használja az uvicorn is.
     uvicorn.run(create_app(config), host=bind_host, port=bind_port, log_config=None)
@@ -161,6 +219,8 @@ def main(argv: list[str] | None = None) -> int:
     try:
         if args.check:
             return 0
+        if args.check_model:
+            return check_model(config)
         if args.check_cameras:
             return check_cameras(config)
         return serve(config, args.host, args.port)

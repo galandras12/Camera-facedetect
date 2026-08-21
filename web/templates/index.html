@@ -22,6 +22,7 @@
         <figcaption class="tile__caption">
           <span class="tile__name">{{ camera.name }}</span>
           <span class="tile__status status status--unknown">...</span>
+          <span class="tile__objects"></span>
           {% if camera.description %}
           <span class="tile__description">{{ camera.description }}</span>
           {% endif %}
@@ -32,7 +33,7 @@
   </main>
 
   <footer>
-    <p>{{ cameras | length }} kamera. Az élő kép MJPEG streamként érkezik, kameránként külön szálon olvasva.</p>
+    <p>{{ cameras | length }} kamera. Az élő kép MJPEG streamként érkezik, kameránként külön szálon olvasva; a felismerés kameránként külön szálon fut.</p>
   </footer>
 
   <script>
@@ -64,6 +65,15 @@
           } else {
             setBadge(badge, camera.last_error || "csatlakozás...", "offline");
           }
+
+          // Felismert objektumok, pl. "person x2, dog" - a keretek mellett
+          // szövegesen is látszik, mit talált a modell.
+          const objects = tile.querySelector(".tile__objects");
+          const found = camera.detection ? camera.detection.objects || {} : {};
+          const parts = Object.entries(found).map(
+            ([label, count]) => (count > 1 ? `${label} x${count}` : label)
+          );
+          objects.textContent = parts.join(", ");
         }
       } catch (error) {
         setBadge(summary, "a szerver nem válaszol", "offline");

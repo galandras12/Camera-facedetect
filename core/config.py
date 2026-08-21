@@ -280,27 +280,80 @@ class WebConfig:
 # ---------------------------------------------------------------------------
 # Detektálás (a beállításokat a 3-4. fázis fogja használni)
 # ---------------------------------------------------------------------------
+DEFAULT_DETECTION_CLASSES = ("person", "cat", "dog", "car")
+
+
+def _parse_color(value: Any, where: str) -> tuple[int, int, int]:
+    """Szín feloldása "#RRGGBB" alakból OpenCV BGR hármassá."""
+    text = str(value).strip().lstrip("#")
+    if len(text) != 6:
+        raise ConfigError(f"{where} formátuma '#RRGGBB' legyen, kapott: {value!r}")
+    try:
+        red, green, blue = (int(text[i : i + 2], 16) for i in (0, 2, 4))
+    except ValueError:
+        raise ConfigError(f"{where} nem érvényes hexadecimális szín: {value!r}") from None
+    return blue, green, red
+
+
 @dataclass(frozen=True)
 class DetectionConfig:
-    """Detektálási beállítások.
+    """Detektálási beállítások (YOLOv8 objektumfelismerés).
 
-    Az itteni értékeket a felismerési fázisok használják majd; most csak
-    betöltjük és validáljuk őket.
+    A küszöbök három kategóriára bonthatók (személy / állat / egyéb objektum),
+    és osztályonként külön is felülírhatók a ``class_confidence`` mezővel.
     """
 
+    enabled: bool = True
+    model_path: str = "yolov8n.pt"
+    device: str = "cpu"
+    classes: tuple[str, ...] = DEFAULT_DETECTION_CLASSES
     frame_sample_rate: int = 5
     object_confidence: float = 0.4
     person_confidence: float = 0.5
     animal_confidence: float = 0.4
+    class_confidence: tuple[tuple[str, float], ...] = ()
+    max_detections: int = 20
+    draw_boxes: bool = True
+    box_color: tuple[int, int, int] = (0, 215, 255)  # BGR: borostyánsárga
+    overlay_max_age_seconds: float = 2.0
     face_confidence: float = 0.6
     face_match_threshold: float = 0.5
     min_detection_interval_seconds: float = 2.0
 
     _ALLOWED_KEYS = {
-        "frame_sample_rate", "object_confidence", "person_confidence",
-        "animal_confidence", "face_confidence", "face_match_threshold",
+        "enabled", "model_path", "device", "classes", "frame_sample_rate",
+        "object_confidence", "person_confidence", "animal_confidence",
+        "class_confidence", "max_detections", "draw_boxes", "box_color",
+        "overlay_max_age_seconds", "face_confidence", "face_match_threshold",
         "min_detection_interval_seconds",
     }
+
+    @property
+    def class_thresholds(self) -> dict[str, float]:
+        """Osztályonkénti küszöb felülírások szótárként."""
+        return dict(self.class_confidence)
+
+    def confidence_for(self, label: str, category: str) -> float:
+        """A használandó küszöb egy osztályhoz.
+
+        Sorrend: osztályonkénti felülírás > kategória küszöb (person / animal)
+        > általános objektum küszöb.
+        """
+        override = self.class_thresholds.get(label)
+        if override is not None:
+            return override
+        if category == "person":
+            return self.person_confidence
+        if category == "animal":
+            return self.animal_confidence
+        return self.object_confidence
+
+    @property
+    def min_confidence(self) -> float:
+        """A legkisebb érvényes küszöb - eddig érdemes a modellt engedni."""
+        values = [self.object_confidence, self.person_confidence, self.animal_confidence]
+        values.extend(self.class_thresholds.values())
+        return min(values)
 
     @classmethod
     def from_dict(cls, data: dict[str, Any]) -> "DetectionConfig":
@@ -318,11 +371,68 @@ class DetectionConfig:
                 f"{where}.frame_sample_rate legalább 1 legyen (1 = minden képkocka), kapott: {raw_rate!r}"
             )
 
+        raw_classes = data.get("classes", list(defaults.classes))
+        if not isinstance(raw_classes, list) or not raw_classes:
+            raise ConfigError(
+                f"{where}.classes nem üres lista legyen, pl. [\"person\", \"dog\"]. "
+                f"Kapott: {raw_classes!r}"
+            )
+        classes = tuple(str(item).strip().lower() for item in raw_classes)
+        if any(not item for item in classes):
+            raise ConfigError(f"{where}.classes nem tartalmazhat üres nevet.")
+
+        raw_overrides = data.get("class_confidence", {})
+        if not isinstance(raw_overrides, dict):
+            raise ConfigError(
+                f"{where}.class_confidence objektum legyen (osztálynév: küszöb), kapott: {raw_overrides!r}"
+            )
+        class_confidence = tuple(
+            (str(label).strip().lower(), _confidence(raw_overrides, label, 0.0, f"{where}.class_confidence"))
+            for label in raw_overrides
+        )
+        unknown_overrides = {label for label, _ in class_confidence} - set(classes)
+        if unknown_overrides:
+            raise ConfigError(
+                f"{where}.class_confidence olyan osztályra hivatkozik, ami nincs a "
+                f"{where}.classes listában: {', '.join(sorted(unknown_overrides))}"
+            )
+
+        raw_max = data.get("max_detections", defaults.max_detections)
+        try:
+            max_detections = int(raw_max)
+        except (TypeError, ValueError):
+            raise ConfigError(f"{where}.max_detections egész számot vár, kapott: {raw_max!r}") from None
+        if max_detections < 1:
+            raise ConfigError(f"{where}.max_detections legalább 1 legyen, kapott: {raw_max!r}")
+
+        device = str(data.get("device", defaults.device)).strip()
+        if not device:
+            raise ConfigError(f"{where}.device nem lehet üres (pl. 'cpu' vagy 'cuda').")
+
+        model_path = str(data.get("model_path", defaults.model_path)).strip()
+        if not model_path:
+            raise ConfigError(f"{where}.model_path nem lehet üres (pl. 'yolov8n.pt').")
+
         return cls(
+            enabled=bool(data.get("enabled", defaults.enabled)),
+            model_path=model_path,
+            device=device,
+            classes=classes,
             frame_sample_rate=frame_sample_rate,
             object_confidence=_confidence(data, "object_confidence", defaults.object_confidence, where),
             person_confidence=_confidence(data, "person_confidence", defaults.person_confidence, where),
             animal_confidence=_confidence(data, "animal_confidence", defaults.animal_confidence, where),
+            class_confidence=class_confidence,
+            max_detections=max_detections,
+            draw_boxes=bool(data.get("draw_boxes", defaults.draw_boxes)),
+            box_color=(
+                _parse_color(data["box_color"], f"{where}.box_color")
+                if "box_color" in data
+                else defaults.box_color
+            ),
+            overlay_max_age_seconds=_positive_number(
+                data, "overlay_max_age_seconds", defaults.overlay_max_age_seconds, where
+            ),
             face_confidence=_confidence(data, "face_confidence", defaults.face_confidence, where),
             face_match_threshold=_confidence(
                 data, "face_match_threshold", defaults.face_match_threshold, where

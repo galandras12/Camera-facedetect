@@ -3,9 +3,66 @@
 Hungarian version: [CHANGELOG.hu.md](CHANGELOG.hu.md)
 
 All notable changes to this project, grouped by development phase. The
-project is built in 7 phases; phases 1–3 are complete.
+project is built in 7 phases; phases 1–4 are complete.
 
 ## [Initial phases]
+
+### Phase 4 — Object, person and animal detection with YOLOv8
+
+**Detection layer**
+- Added `ObjectDetector`: loads the YOLOv8 model (`yolov8n.pt` by default) lazily
+  and runs it on a single frame
+- Only the classes listed in `detection.classes` are processed; the filter is
+  passed to the model as class indices, so it never scores the rest
+- Confidence thresholds resolve in order: per-class override → category
+  threshold (person / animal / object); the model runs at the lowest threshold
+  and the exact filtering happens afterwards
+- COCO animal classes are recognised as the "animal" category
+- Detections are sorted by confidence and capped at `detection.max_detections`
+- Clear errors: missing package, unloadable weights, or a class that the model
+  does not know
+
+**Detection workers**
+- Added `DetectionWorker`: one thread per camera, fed by a one-slot queue from
+  the `FrameStore`, so the model never blocks frame reading
+- Each camera gets its own model instance: `predict` is not thread-safe, and a
+  shared instance behind a lock would make cameras wait for each other
+- `detection.frame_sample_rate` controls how many incoming frames are analysed
+- A failed inference is recorded and the worker keeps running; a failed model
+  load stops that worker with the reason visible in `/health`
+- Added `DetectionPipeline` to start, stop and query every worker, and
+  `DetectionResultStore` for the latest result per camera
+
+**Frame store**
+- `FrameStore.subscribe()` returns a queue that receives the camera's frames and
+  drops the older frame when full, so a slow consumer never backs up the pipeline
+
+**Web interface**
+- Bounding boxes and labels (class name + confidence %) are drawn on the frame
+  before it is encoded for the MJPEG stream — NVR-style yellow frames with a
+  filled label background, sized relative to the image resolution
+- The original frame is never modified: the same frame may go to several viewers
+- Results older than `detection.overlay_max_age_seconds` are not drawn
+- `/health` reports per-camera detection state: model loaded, frames processed
+  and skipped, average inference time, errors and the objects currently found
+- Each tile lists the detected objects next to the status badge
+
+**Configuration and CLI**
+- New `detection` keys: `enabled`, `model_path`, `device`, `classes`,
+  `class_confidence`, `max_detections`, `draw_boxes`, `box_color`,
+  `overlay_max_age_seconds`
+- `main.py --check-model` loads the model and prints the watched classes with
+  their effective thresholds
+- `ultralytics` added to `requirements.txt`, with a note about the CPU-only
+  PyTorch install
+
+**Tests**
+- 157 tests in total; new suites for the detector, the drawing, the workers and
+  the pipeline, all running against a fake YOLO model so no download is needed
+- Pipeline tests prove the cameras are independent and that a slow model does
+  not slow down frame publishing
+- An opt-in suite runs the real `yolov8n.pt` model on a sample photo when the
+  weights are available locally
 
 ### Phase 3 — Multiple cameras in parallel
 
@@ -117,7 +174,6 @@ project is built in 7 phases; phases 1–3 are complete.
 
 ## [Planned]
 
-- Phase 4 — YOLOv8 object, animal and person detection
 - Phase 5 — Face recognition and face capture (known / unknown)
 - Phase 6 — SQLite + SQLAlchemy, event and file storage
 - Phase 7 — Tuning, notifications, operations

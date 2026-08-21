@@ -4,10 +4,10 @@ Végpontok:
 
 - ``GET /``                      áttekintő oldal, kameránként egy csempével
 - ``GET /stream/{camera_id}``    MJPEG élőkép (``multipart/x-mixed-replace``)
-- ``GET /health``                minden kamera állapota JSON-ben
+- ``GET /health``                minden kamera és a detektálás állapota JSON-ben
 
-A kamerák a szerver indulásakor egyszerre indulnak, és a szerver leállásakor
-(Ctrl+C) rendezetten leállnak.
+A kamerák és a detektáló szálak a szerver indulásakor egyszerre indulnak, és
+a szerver leállásakor (Ctrl+C) rendezetten leállnak.
 """
 
 from __future__ import annotations
@@ -24,6 +24,8 @@ from fastapi.templating import Jinja2Templates
 
 from capture import CameraManager
 from core.config import AppConfig, ConfigError
+from detection import DetectionPipeline, draw_detections
+from detection.pipeline import DetectorFactory, default_detector_factory
 from web.streaming import MEDIA_TYPE, mjpeg_frames
 
 logger = logging.getLogger(__name__)
@@ -32,10 +34,11 @@ TEMPLATES_DIR = Path(__file__).resolve().parent / "templates"
 STATIC_DIR = Path(__file__).resolve().parent / "static"
 
 
-def create_app(config: AppConfig) -> FastAPI:
+def create_app(config: AppConfig, detector_factory: "DetectorFactory | None" = None) -> FastAPI:
     """Létrehozza és beállítja a FastAPI alkalmazást.
 
     :param config: a betöltött konfiguráció
+    :param detector_factory: felülírható detektor gyár (teszteléshez)
     :returns: a futtatható FastAPI példány
     :raises ConfigError: ha egyetlen engedélyezett kamera sincs
     """
@@ -49,18 +52,30 @@ def create_app(config: AppConfig) -> FastAPI:
 
     @asynccontextmanager
     async def lifespan(app: FastAPI) -> AsyncIterator[None]:
-        """A kamerák a szerver indulásakor indulnak, leálláskor leállnak."""
+        """A kamerák és a detektáló szálak indítása, majd rendezett leállítása."""
         manager = CameraManager(cameras, config.capture)
+        # A pipeline a kamerák FrameStore-jára iratkozik fel, kameránként
+        # külön sorral - így a modell futása nem lassítja a stream olvasását.
+        pipeline = DetectionPipeline(
+            config.detection,
+            [camera.name for camera in cameras],
+            manager.store,
+            detector_factory=detector_factory or default_detector_factory,
+        )
         app.state.manager = manager
+        app.state.pipeline = pipeline
+
         manager.start_all()
+        pipeline.start_all()
         logger.info(
             "Webes felület kész. Kamerák (%d): %s", len(manager), ", ".join(manager.names)
         )
         try:
             yield
         finally:
-            # Ctrl+C esetén is lefut: minden kameraszál rendezetten leáll.
-            logger.info("Leállítás: kameraszálak zárása...")
+            # Ctrl+C esetén is lefut: minden szál rendezetten leáll.
+            logger.info("Leállítás: detektáló és kameraszálak zárása...")
+            pipeline.stop_all()
             manager.stop_all()
 
     app = FastAPI(title=config.name, version="0.3.0", lifespan=lifespan)
@@ -68,6 +83,23 @@ def create_app(config: AppConfig) -> FastAPI:
 
     if STATIC_DIR.is_dir():
         app.mount("/static", StaticFiles(directory=str(STATIC_DIR)), name="static")
+
+    def get_pipeline(request: Request) -> DetectionPipeline | None:
+        return getattr(request.app.state, "pipeline", None)
+
+    def make_overlay(request: Request, camera_id: str):
+        """Rátét, ami a friss felismeréseket rajzolja a képkockára."""
+        pipeline = get_pipeline(request)
+        if pipeline is None or not pipeline.enabled or not config.detection.draw_boxes:
+            return None
+
+        def overlay(image):
+            result = pipeline.fresh(camera_id)
+            if result is None or not result.detections:
+                return image
+            return draw_detections(image, result.detections, config.detection)
+
+        return overlay
 
     def get_manager(request: Request) -> CameraManager:
         manager: CameraManager | None = getattr(request.app.state, "manager", None)
@@ -108,7 +140,7 @@ def create_app(config: AppConfig) -> FastAPI:
                 ),
             )
         return StreamingResponse(
-            mjpeg_frames(manager.get(camera_id), config.web),
+            mjpeg_frames(manager.get(camera_id), config.web, overlay=make_overlay(request, camera_id)),
             media_type=MEDIA_TYPE,
             headers={
                 "Cache-Control": "no-cache, no-store, must-revalidate",
@@ -121,28 +153,64 @@ def create_app(config: AppConfig) -> FastAPI:
     async def health(request: Request) -> dict:
         """Minden kamera állapota: kapcsolódás, FPS, képkockaszám, hibák."""
         manager = get_manager(request)
+        pipeline = get_pipeline(request)
         cameras_status = []
         for stream in manager.streams():
             stats = stream.stats
-            cameras_status.append(
-                {
-                    "camera": stream.name,
-                    "description": stream.camera.description,
-                    "url": stream.camera.safe_url(),
-                    "running": stream.is_running,
-                    "connected": stats.connected,
-                    "fps": round(stats.fps, 1),
-                    "frames_received": stats.frames_received,
-                    "reconnects": stats.reconnects,
-                    "last_error": stats.last_error,
-                }
-            )
+            item = {
+                "camera": stream.name,
+                "description": stream.camera.description,
+                "url": stream.camera.safe_url(),
+                "running": stream.is_running,
+                "connected": stats.connected,
+                "fps": round(stats.fps, 1),
+                "frames_received": stats.frames_received,
+                "reconnects": stats.reconnects,
+                "last_error": stats.last_error,
+            }
+            if pipeline is not None and pipeline.enabled:
+                item["detection"] = _detection_status(pipeline, stream.name)
+            cameras_status.append(item)
+
         connected = sum(1 for item in cameras_status if item["connected"])
         return {
             "status": "ok" if connected == len(cameras_status) else "degraded",
             "cameras_total": len(cameras_status),
             "cameras_connected": connected,
+            "detection_enabled": bool(pipeline is not None and pipeline.enabled),
+            "detection_classes": list(config.detection.classes),
             "cameras": cameras_status,
         }
 
     return app
+
+
+def _detection_status(pipeline: DetectionPipeline, camera_name: str) -> dict:
+    """Egy kamera detektálási állapota a /health válaszhoz."""
+    stats = pipeline.stats().get(camera_name)
+    result = pipeline.latest(camera_name)
+    status: dict = {
+        "running": bool(stats and stats.running),
+        "model_loaded": bool(stats and stats.model_loaded),
+        "frames_processed": stats.frames_processed if stats else 0,
+        "frames_skipped": stats.frames_skipped if stats else 0,
+        "average_ms": round(stats.average_ms, 1) if stats else 0.0,
+        "errors": stats.errors if stats else 0,
+        "last_error": stats.last_error if stats else None,
+    }
+    if result is not None:
+        status["objects"] = result.summary()
+        status["detections"] = [
+            {
+                "label": detection.label,
+                "confidence": round(detection.confidence, 3),
+                "category": detection.category,
+                "bbox": list(detection.bbox),
+            }
+            for detection in result.detections
+        ]
+        status["age_seconds"] = round(result.age_seconds, 1)
+    else:
+        status["objects"] = {}
+        status["detections"] = []
+    return status

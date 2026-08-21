@@ -220,6 +220,8 @@ __marimo__/
 # Kamerarendszer: futásidőben keletkező adatok
 logs/
 data/
+# letöltött YOLO súlyfájlok (yolov8n.pt, yolov8s.pt stb.)
+*.pt
 faces/known/*
 faces/unknown/*
 events/*

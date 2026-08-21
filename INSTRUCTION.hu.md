@@ -9,7 +9,8 @@ felület elindításán. Becsült idő: 15–20 perc.
 
 - **Python 3.11 vagy újabb** (`python3 --version`)
 - Egy vagy több **TAPO IP kamera** ugyanazon a helyi hálózaton
-- Kb. 300 MB szabad hely a Python csomagoknak
+- Kb. 1,5 GB szabad hely (OpenCV, FastAPI és a YOLOv8-hoz a PyTorch)
+- Az első indításhoz internet: a `yolov8n.pt` súlyfájl egyszer letöltődik
 - Linux, macOS vagy Windows
 
 ## 2. A kamera előkészítése
@@ -49,7 +50,17 @@ source .venv/bin/activate          # Windows: .venv\Scripts\activate
 pip install -r requirements.txt
 ```
 
-A telepítés felhúzza az OpenCV-t, a FastAPI-t, az uvicornt és a függőségeiket.
+A telepítés felhúzza az OpenCV-t, a FastAPI-t, az uvicornt, az ultralytics-et
+(YOLOv8) és a függőségeiket.
+
+**Kisebb telepítés GPU nélküli gépen.** Az `ultralytics` a PyTorch-ot is
+telepíti, aminek az alapértelmezett csomagja CUDA támogatással jön, és nagy.
+Ha nincs GPU-d, előbb a CPU-s változatot tedd fel:
+
+```bash
+pip install torch torchvision --index-url https://download.pytorch.org/whl/cpu
+pip install -r requirements.txt
+```
 
 ## 4. A hozzáférési adatok megadása
 
@@ -108,7 +119,41 @@ Hasznos beállítások ugyanebben a fájlban:
 | `web.host` / `web.port` | a szerver címe és portja |
 | `web.stream_fps` / `web.jpeg_quality` | az MJPEG stream sűrűsége és minősége |
 
-## 6. A beállítás ellenőrzése
+## 6. A felismerés beállítása
+
+A `config.yaml` `detection` szekciója szabályozza, mit keressen a rendszer:
+
+```yaml
+detection:
+  enabled: true
+  model_path: "yolov8n.pt"     # első használatkor automatikusan letöltődik
+  device: "cpu"                # "cuda" / "cuda:0", ha van GPU-d
+  frame_sample_rate: 3         # minden 3. beérkező képkockán fusson a modell
+  classes:                     # csak ezek a COCO osztályok kerülnek feldolgozásra
+    - "person"
+    - "cat"
+    - "dog"
+    - "car"
+  person_confidence: 0.5       # küszöbök kategóriánként
+  animal_confidence: 0.4
+  object_confidence: 0.4
+  class_confidence:            # opcionális osztályonkénti felülírás
+    car: 0.55
+  draw_boxes: true
+  box_color: "#FFD700"
+```
+
+Hasznos osztálynevek a COCO készletből: `person`, `cat`, `dog`, `bird`, `horse`,
+`car`, `truck`, `bus`, `motorcycle`, `bicycle`, `backpack`, `umbrella`.
+
+**Hangolási tippek.** A felismerés a drága művelet: CPU-n egy képkocka nagyjából
+150–250 ms a `yolov8n` modellel. Ha a gép nem bírja, növeld a
+`frame_sample_rate` értékét (kevesebb elemzett képkocka), csökkentsd a
+`capture.resize_width` értékét (kisebb kép), vagy szűkítsd a `classes` listát.
+Az élő képet a felismerés soha nem lassítja — külön szálakon fut —, így a
+stream akkor is folyamatos marad, ha a modell lemarad.
+
+## 7. A beállítás ellenőrzése
 
 Először a konfiguráció, a kamerák megérintése nélkül:
 
@@ -122,6 +167,22 @@ Utána a tényleges kamerakapcsolatok:
 python main.py --check-cameras
 ```
 
+Végül a felismerő modell (első futáskor letölti a súlyfájlt):
+
+```bash
+python main.py --check-model
+```
+
+Sikeres futás így néz ki:
+
+```
+Modell betöltése: yolov8n.pt (cpu)
+  person     kategória: person  küszöb: 0.50
+  cat        kategória: animal  küszöb: 0.40
+  car        kategória: object  küszöb: 0.55
+SIKERES - a modell betöltődött és a figyelt osztályok feloldva.
+```
+
 Sikeres futás így néz ki:
 
 ```
@@ -132,7 +193,7 @@ Kamera teszt: 2/2 sikeres.
 
 A kilépési kód `0`, ha minden kamera válaszolt, és `1`, ha bármelyik hibázott.
 
-## 7. A szerver indítása
+## 8. A szerver indítása
 
 ```bash
 python main.py
@@ -177,14 +238,17 @@ portot. Állandó beállításként a `config.yaml`-ben is megadhatod:
 | `--host` / `--port` | a cím és a port felülírása |
 | `--check` | konfiguráció betöltése és ellenőrzése, majd kilépés |
 | `--check-cameras` | minden engedélyezett kamera tesztelése, majd kilépés |
+| `--check-model` | a YOLO modell betöltése és a figyelt osztályok kiírása, majd kilépés |
 
-## 8. Tesztek futtatása
+## 9. Tesztek futtatása
 
 ```bash
 python -m pytest tests -q
 ```
 
-A tesztekhez nem kell kamera: generált videófájlt használnak kameraforrásként.
+A tesztekhez nem kell kamera és modell letöltés sem: generált videófájlt
+használnak kameraforrásként és hamis YOLO modellt. Ha a `yolov8n.pt` elérhető,
+egy külön tesztkészlet a valódi modellt is lefuttatja egy mintaképen.
 
 ## Hibakeresés
 
@@ -197,5 +261,9 @@ A tesztekhez nem kell kamera: generált videófájlt használnak kameraforrásk�
 | Magas CPU-használat | kisebb `capture.resize_width`, `web.jpeg_quality` vagy FPS |
 | Telefonról nem érhető el | indítás `--host 0.0.0.0`-val, és a port engedélyezése a tűzfalon |
 | `Address already in use` | a portot más folyamat foglalja: `python main.py --port 8080` |
+| `A YOLO modell betöltése sikertelen` | ellenőrizd a `detection.model_path` értékét; az alapértelmezett súlyfájlhoz első futáskor internet kell |
+| Nincsenek keretek a képen | nézd meg a `/health`-et: `model_loaded` igaz? nő a `frames_processed`? benne van az objektum a `classes` listában? a küszöb felett van a találat? |
+| Lemarad a felismerés | növeld a `frame_sample_rate` értékét, csökkentsd a `capture.resize_width`-et, vagy szűkítsd a `classes` listát |
+| Túl sok téves keret | emeld a kategória küszöbét, vagy adj hozzá `class_confidence` felülírást |
 
 A naplók a `logs/surveillance.log` fájlba (forgatva) és a konzolra kerülnek.

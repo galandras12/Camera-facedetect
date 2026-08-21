@@ -9,7 +9,8 @@ starting the web interface. Estimated time: 15–20 minutes.
 
 - **Python 3.11 or newer** (`python3 --version`)
 - One or more **TAPO IP cameras** on the same local network
-- About 300 MB of free disk space for the Python packages
+- About 1.5 GB of free disk space (OpenCV, FastAPI and PyTorch for YOLOv8)
+- Internet access on first run: the `yolov8n.pt` weights are downloaded once
 - Linux, macOS or Windows
 
 ## 2. Prepare the camera
@@ -49,7 +50,17 @@ source .venv/bin/activate          # Windows: .venv\Scripts\activate
 pip install -r requirements.txt
 ```
 
-The installation pulls in OpenCV, FastAPI, uvicorn and their dependencies.
+The installation pulls in OpenCV, FastAPI, uvicorn, ultralytics (YOLOv8) and
+their dependencies.
+
+**Smaller install on a CPU-only machine.** `ultralytics` depends on PyTorch,
+whose default wheels include CUDA support and are large. If you have no GPU,
+install the CPU build first:
+
+```bash
+pip install torch torchvision --index-url https://download.pytorch.org/whl/cpu
+pip install -r requirements.txt
+```
 
 ## 4. Enter the credentials
 
@@ -106,7 +117,41 @@ Useful settings in the same file:
 | `web.host` / `web.port` | server address and port |
 | `web.stream_fps` / `web.jpeg_quality` | MJPEG frame rate and image quality |
 
-## 6. Verify the setup
+## 6. Set up detection
+
+The `detection` section of `config.yaml` controls what the system looks for:
+
+```yaml
+detection:
+  enabled: true
+  model_path: "yolov8n.pt"     # downloaded automatically on first use
+  device: "cpu"                # "cuda" / "cuda:0" if you have a GPU
+  frame_sample_rate: 3         # run the model on every 3rd incoming frame
+  classes:                     # only these COCO classes are processed
+    - "person"
+    - "cat"
+    - "dog"
+    - "car"
+  person_confidence: 0.5       # thresholds per category
+  animal_confidence: 0.4
+  object_confidence: 0.4
+  class_confidence:            # optional per-class override
+    car: 0.55
+  draw_boxes: true
+  box_color: "#FFD700"
+```
+
+Useful class names from the COCO set: `person`, `cat`, `dog`, `bird`, `horse`,
+`car`, `truck`, `bus`, `motorcycle`, `bicycle`, `backpack`, `umbrella`.
+
+**Tuning tips.** Detection is the expensive part: on a CPU one frame takes
+roughly 150–250 ms with `yolov8n`. If the machine cannot keep up, raise
+`frame_sample_rate` (fewer frames analysed), lower `capture.resize_width`
+(smaller images), or narrow the `classes` list. Detection never slows down the
+live picture — it runs on separate threads — so the stream stays smooth even
+when the model lags behind.
+
+## 7. Verify the setup
 
 Check the configuration without touching the cameras:
 
@@ -120,6 +165,22 @@ Then test the actual camera connections:
 python main.py --check-cameras
 ```
 
+And the detection model (this downloads the weights on first run):
+
+```bash
+python main.py --check-model
+```
+
+Expected output:
+
+```
+Modell betöltése: yolov8n.pt (cpu)
+  person     kategória: person  küszöb: 0.50
+  cat        kategória: animal  küszöb: 0.40
+  car        kategória: object  küszöb: 0.55
+SIKERES - a modell betöltődött és a figyelt osztályok feloldva.
+```
+
 Expected output:
 
 ```
@@ -130,7 +191,7 @@ Kamera teszt: 2/2 sikeres.
 
 The exit code is `0` when every camera answers, `1` if any of them fails.
 
-## 7. Start the server
+## 8. Start the server
 
 ```bash
 python main.py
@@ -173,15 +234,17 @@ Alternatively set `web.host: "0.0.0.0"` in `config.yaml` permanently.
 | `--host` / `--port` | override the bind address and port |
 | `--check` | load and validate the configuration, then exit |
 | `--check-cameras` | test every enabled camera connection, then exit |
+| `--check-model` | load the YOLO model, list the watched classes, then exit |
 
-## 8. Running the tests
+## 9. Running the tests
 
 ```bash
 python -m pytest tests -q
 ```
 
-The suite needs no camera hardware — it generates a video file and uses it as
-a camera source.
+The suite needs no camera hardware and no model download — it generates a video
+file as a camera source and uses a fake YOLO model. If `yolov8n.pt` is present,
+an extra suite runs the real model on a sample photo.
 
 ## Troubleshooting
 
@@ -194,5 +257,9 @@ a camera source.
 | High CPU usage | lower `capture.resize_width`, `web.jpeg_quality` or the frame rates |
 | Cannot reach it from a phone | start with `--host 0.0.0.0` and open the port in the firewall |
 | `Address already in use` | another process holds the port: `python main.py --port 8080` |
+| `A YOLO modell betöltése sikertelen` | check `detection.model_path`; the default weights need internet on first run |
+| No boxes on the picture | check `/health`: is `model_loaded` true and `frames_processed` growing? Is the object in the `classes` list? Is the confidence above the threshold? |
+| Detection lags behind | raise `frame_sample_rate`, lower `capture.resize_width`, or shorten the `classes` list |
+| Too many false boxes | raise the category threshold or add a `class_confidence` override |
 
 Logs are written to `logs/surveillance.log` (rotated) and to the console.

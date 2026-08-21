@@ -295,3 +295,137 @@ class TestCameraUrl:
         assert camera.safe_url() == "rtsp://admin:***@10.0.0.1:554/stream1"
         assert "titkos" not in camera.safe_url()
 
+class TestDetectionSection:
+    """A 4. fázis detektálási beállításai."""
+
+    def test_defaults_are_sane(self, tmp_path):
+        config = load_config(
+            write_config(tmp_path, 'cameras:\n  - name: "a"\n    rtsp_url: "rtsp://1.2.3.4:554/s"\n'),
+            env_path=None,
+        )
+        detection = config.detection
+
+        assert detection.enabled is True
+        assert detection.model_path == "yolov8n.pt"
+        assert detection.classes == ("person", "cat", "dog", "car")
+        assert detection.box_color == (0, 215, 255)
+
+    def test_classes_and_overrides_are_loaded(self, tmp_path):
+        config = load_config(
+            write_config(
+                tmp_path,
+                """
+                detection:
+                  classes: ["Person", "DOG"]
+                  class_confidence:
+                    dog: 0.75
+                  box_color: "#FF0000"
+                  max_detections: 5
+                cameras:
+                  - name: "a"
+                    rtsp_url: "rtsp://1.2.3.4:554/s"
+                """,
+            ),
+            env_path=None,
+        )
+        detection = config.detection
+
+        assert detection.classes == ("person", "dog")           # kisbetűsítve
+        assert detection.class_thresholds == {"dog": 0.75}
+        assert detection.box_color == (0, 0, 255)               # BGR sorrend
+        assert detection.max_detections == 5
+
+    def test_confidence_priority(self, tmp_path):
+        config = load_config(
+            write_config(
+                tmp_path,
+                """
+                detection:
+                  classes: ["person", "dog", "car"]
+                  class_confidence:
+                    car: 0.9
+                  person_confidence: 0.6
+                  animal_confidence: 0.3
+                  object_confidence: 0.45
+                cameras:
+                  - name: "a"
+                    rtsp_url: "rtsp://1.2.3.4:554/s"
+                """,
+            ),
+            env_path=None,
+        )
+        detection = config.detection
+
+        assert detection.confidence_for("person", "person") == 0.6
+        assert detection.confidence_for("dog", "animal") == 0.3
+        assert detection.confidence_for("truck", "object") == 0.45
+        assert detection.confidence_for("car", "object") == 0.9   # felülírás nyer
+        assert detection.min_confidence == 0.3
+
+    def test_empty_class_list_rejected(self, tmp_path):
+        with pytest.raises(ConfigError, match="classes"):
+            load_config(
+                write_config(
+                    tmp_path,
+                    """
+                    detection:
+                      classes: []
+                    cameras:
+                      - name: "a"
+                        rtsp_url: "rtsp://1.2.3.4:554/s"
+                    """,
+                ),
+                env_path=None,
+            )
+
+    def test_override_for_unlisted_class_rejected(self, tmp_path):
+        with pytest.raises(ConfigError, match="class_confidence"):
+            load_config(
+                write_config(
+                    tmp_path,
+                    """
+                    detection:
+                      classes: ["person"]
+                      class_confidence:
+                        dog: 0.5
+                    cameras:
+                      - name: "a"
+                        rtsp_url: "rtsp://1.2.3.4:554/s"
+                    """,
+                ),
+                env_path=None,
+            )
+
+    @pytest.mark.parametrize("value", ["piros", "#12345", "#GGGGGG"])
+    def test_invalid_box_color_rejected(self, tmp_path, value):
+        with pytest.raises(ConfigError, match="box_color"):
+            load_config(
+                write_config(
+                    tmp_path,
+                    f"""
+                    detection:
+                      box_color: "{value}"
+                    cameras:
+                      - name: "a"
+                        rtsp_url: "rtsp://1.2.3.4:554/s"
+                    """,
+                ),
+                env_path=None,
+            )
+
+    @pytest.mark.parametrize(("key", "value"), [("max_detections", 0), ("model_path", '""'), ("device", '""')])
+    def test_invalid_detection_values_rejected(self, tmp_path, key, value):
+        with pytest.raises(ConfigError, match=key):
+            load_config(
+                write_config(
+                    tmp_path,
+                    f"""
+                    detection:
+                      {key}: {value}
+                    cameras:
+                      - name: "a"
+                        rtsp_url: "rtsp://1.2.3.4:554/s"
+                    """,
+                ),
+                env_path=None,
+            )

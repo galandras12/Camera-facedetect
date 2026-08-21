@@ -3,9 +3,67 @@
 Angol változat: [CHANGELOG.md](CHANGELOG.md)
 
 A projekt minden lényeges változása, fejlesztési fázisok szerint csoportosítva.
-A rendszer 7 fázisban épül fel; az 1–3. fázis elkészült.
+A rendszer 7 fázisban épül fel; az 1–4. fázis elkészült.
 
 ## [Kezdeti fázisok]
+
+### 4. fázis — Objektum-, személy- és állatfelismerés YOLOv8-cal
+
+**Felismerési réteg**
+- Új `ObjectDetector`: lustán tölti be a YOLOv8 modellt (alapból `yolov8n.pt`),
+  és egy képkockán futtatja
+- Csak a `detection.classes` listában megadott osztályokat dolgozza fel; a
+  szűrést osztályindexekként adjuk át a modellnek, így a többivel nem is számol
+- A küszöbök feloldási sorrendje: osztályonkénti felülírás → kategória küszöb
+  (személy / állat / objektum); a modell a legkisebb küszöbbel fut, a pontos
+  szűrés utána történik
+- A COCO állat osztályok az "animal" kategóriába sorolódnak
+- A találatok magabiztosság szerint rendezve, `detection.max_detections` darabig
+- Beszédes hibák: hiányzó csomag, betölthetetlen súlyfájl, ismeretlen osztálynév
+
+**Detektáló workerek**
+- Új `DetectionWorker`: kameránként egy szál, a `FrameStore` egy elemű sorából
+  táplálva, így a modell soha nem akasztja meg a képkocka olvasást
+- Minden kamera saját modell példányt kap: a `predict` nem szálbiztos, közös
+  példánynál a zár miatt a kamerák egymásra várnának
+- A `detection.frame_sample_rate` szabja meg, hány beérkező képkocka kerül
+  elemzésre
+- Egy hibás inferencia rögzítésre kerül, és a worker fut tovább; a modell
+  betöltésének hibája leállítja az adott workert, az ok a `/health`-ben látszik
+- Új `DetectionPipeline` a workerek indítására, leállítására és lekérdezésére,
+  valamint `DetectionResultStore` a kameránkénti legutóbbi eredménynek
+
+**Képkocka tároló**
+- A `FrameStore.subscribe()` olyan sort ad vissza, ami megkapja a kamera
+  képkockáit, és megtelve eldobja a régebbit — egy lassú fogyasztó így soha nem
+  torlaszolja el a feldolgozást
+
+**Webes felület**
+- Bounding boxok és címkék (osztálynév + confidence %) a képkockára rajzolva,
+  mielőtt az MJPEG streamre kódolnánk — NVR-szerű sárga keretek kitöltött
+  hátterű felirattal, a kép felbontásához méretezve
+- Az eredeti képkocka soha nem módosul: ugyanaz a kép több nézőnek is kimehet
+- A `detection.overlay_max_age_seconds`-nél régebbi eredményt nem rajzoljuk ki
+- A `/health` kameránként jelenti a detektálás állapotát: betöltött modell,
+  feldolgozott és kihagyott képkockák, átlagos inferencia idő, hibák, találatok
+- Minden csempén az állapotjelző mellett látszanak a felismert objektumok
+
+**Konfiguráció és parancssor**
+- Új `detection` kulcsok: `enabled`, `model_path`, `device`, `classes`,
+  `class_confidence`, `max_detections`, `draw_boxes`, `box_color`,
+  `overlay_max_age_seconds`
+- A `main.py --check-model` betölti a modellt, és kiírja a figyelt osztályokat
+  a rájuk érvényes küszöbökkel
+- Az `ultralytics` bekerült a `requirements.txt`-be, megjegyzéssel a CPU-s
+  PyTorch telepítéséről
+
+**Tesztek**
+- Összesen 157 teszt; új tesztkészletek a detektorhoz, a kirajzoláshoz, a
+  workerekhez és a pipeline-hoz, mind hamis YOLO modellel, letöltés nélkül
+- A pipeline tesztek bizonyítják a kamerák függetlenségét, és hogy egy lassú
+  modell nem lassítja a képkockák publikálását
+- Külön, opcionális tesztkészlet a valódi `yolov8n.pt` modellel egy mintaképen,
+  ha a súlyfájl elérhető helyben
 
 ### 3. fázis — Több kamera párhuzamos kezelése
 
@@ -121,7 +179,6 @@ A rendszer 7 fázisban épül fel; az 1–3. fázis elkészült.
 
 ## [Tervezett]
 
-- 4. fázis — YOLOv8 objektum-, állat- és személyfelismerés
 - 5. fázis — Arcfelismerés és arcmentés (known / unknown)
 - 6. fázis — SQLite + SQLAlchemy, esemény- és fájlmentés
 - 7. fázis — Finomhangolás, értesítések, üzemeltetés

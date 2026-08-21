@@ -10,7 +10,7 @@ from __future__ import annotations
 import asyncio
 import logging
 import time
-from typing import Any, AsyncIterator
+from typing import Any, AsyncIterator, Callable
 
 import cv2
 import numpy as np
@@ -69,15 +69,25 @@ def multipart_chunk(jpeg: bytes) -> bytes:
     ).encode("ascii") + jpeg + b"\r\n"
 
 
+def _render(image: Any, overlay: "Callable[[Any], Any] | None", quality: int) -> bytes | None:
+    """Ráfesti a rátétet (ha van), majd JPEG-be kódol - külön szálban futtatva."""
+    if overlay is not None:
+        image = overlay(image)
+    return encode_jpeg(image, quality)
+
+
 async def mjpeg_frames(
     stream: CameraStream,
     config: WebConfig,
+    overlay: "Callable[[Any], Any] | None" = None,
     max_frames: int | None = None,
 ) -> AsyncIterator[bytes]:
     """Végtelen MJPEG folyam a kamera legfrissebb képkockáiból.
 
     :param stream: a futó kamerastream
     :param config: webes beállítások (FPS, JPEG minőség)
+    :param overlay: opcionális képátalakítás kódolás előtt (pl. a felismerési
+        keretek kirajzolása); az eredeti képkockát nem módosíthatja
     :param max_frames: teszteléshez: ennyi képkocka után leáll
     """
     interval = 1.0 / config.stream_fps if config.stream_fps > 0 else 0.0
@@ -92,7 +102,9 @@ async def mjpeg_frames(
             if frame is not None and frame.index != last_index:
                 last_index = frame.index
                 last_frame_at = time.time()
-                jpeg = await asyncio.to_thread(encode_jpeg, frame.image, config.jpeg_quality)
+                jpeg = await asyncio.to_thread(
+                    _render, frame.image, overlay, config.jpeg_quality
+                )
                 if jpeg is None:
                     logger.warning("[%s] A képkocka JPEG kódolása sikertelen.", stream.name)
                     await asyncio.sleep(interval)

@@ -66,16 +66,42 @@ web:
   jpeg_quality: 80                # 1-100, nagyobb = szebb kép, több sávszélesség
 
 # ---------------------------------------------------------------------------
-# Detektálási beállítások (a következő fázisok fogják használni)
+# Objektumfelismerés (YOLOv8)
 # ---------------------------------------------------------------------------
 detection:
-  frame_sample_rate: 5              # minden hányadik képkockát dolgozzuk fel (1 = mindet)
-  object_confidence: 0.4            # általános objektum küszöb
-  person_confidence: 0.5            # személy küszöb
-  animal_confidence: 0.4            # állat küszöb
-  face_confidence: 0.6              # arc detektálás küszöbe
-  face_match_threshold: 0.5         # ennél nagyobb hasonlóság = ismert személy
-  min_detection_interval_seconds: 2 # ennyi mp-en belül ne mentsünk újra ugyanolyan eseményt
+  enabled: true
+  model_path: "yolov8n.pt"          # első használatkor letöltődik (kell hozzá internet)
+  device: "cpu"                     # "cpu" vagy "cuda" / "cuda:0", ha van GPU-d
+  frame_sample_rate: 3              # minden hányadik beérkező képkockán fusson a modell
+  max_detections: 20                # képkockánként legfeljebb ennyi találat
+
+  # Csak ezek az osztályok kerülnek feldolgozásra (COCO nevek).
+  # Például: person, cat, dog, bird, car, truck, bicycle, motorcycle, backpack
+  classes:
+    - "person"
+    - "cat"
+    - "dog"
+    - "car"
+
+  # Küszöbök kategóriánként. A "person" a személy, a COCO állat osztályok
+  # (cat, dog, bird, horse, ...) az állat, minden más az objektum küszöböt kapja.
+  person_confidence: 0.5
+  animal_confidence: 0.4
+  object_confidence: 0.4
+
+  # Osztályonkénti felülírás (opcionális) - erősebb szűrés egy-egy osztályra:
+  class_confidence:
+    car: 0.55
+
+  # Megjelenítés a webes élőképen
+  draw_boxes: true
+  box_color: "#FFD700"              # a keret és a felirat háttere (#RRGGBB)
+  overlay_max_age_seconds: 2        # ennél régebbi találatot már nem rajzolunk ki
+
+  # Az arcfelismeréshez tartozó értékek (későbbi fázis)
+  face_confidence: 0.6
+  face_match_threshold: 0.5
+  min_detection_interval_seconds: 2
 
 # ---------------------------------------------------------------------------
 # Mentési útvonalak és adatbázis (relatív útvonal = a config.yaml mappájához képest)
