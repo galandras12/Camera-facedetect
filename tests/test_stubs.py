@@ -1,33 +1,18 @@
 """A még meg nem valósított rétegek stubjainak tesztjei.
 
-A 2. fázisban a ``capture.CameraStream`` és a webes réteg már működik; a
-több kamerás menedzser, a felismerés és az adattárolás továbbra is csak
-interfész vázlat. Itt azt ellenőrizzük, hogy a vázuk konzisztens, és a
-hívásuk egyértelmű ``NotImplementedError``-t ad, nem véletlen hibát.
+A 3. fázis után a capture és a webes réteg működik; a felismerés
+(detection) és az adattárolás (storage) továbbra is csak interfész vázlat.
+Itt azt ellenőrizzük, hogy a vázuk konzisztens, és a hívásuk egyértelmű
+``NotImplementedError``-t ad, nem véletlen hibát.
 """
 
 from __future__ import annotations
 
 import pytest
 
-from capture import CameraManager
-from core.config import CameraConfig, DetectionConfig, StorageConfig
+from core.config import DetectionConfig, StorageConfig
 from detection import FaceRecognizer, ObjectDetector
 from storage import Database, FileStore
-
-CAMERA = CameraConfig(name="bejarat", rtsp_url="rtsp://10.0.0.1:554/stream1")
-
-
-def test_camera_manager_is_built_from_config(app_config):
-    disabled = CameraConfig(name="udvar", rtsp_url="rtsp://10.0.0.2:554/stream1", enabled=False)
-    config = type(app_config)(**{**vars(app_config), "cameras": [CAMERA, disabled]})
-
-    manager = CameraManager.from_config(config)
-
-    assert manager.names == ["bejarat"]
-    with pytest.raises(NotImplementedError):
-        manager.start_all()
-
 
 @pytest.mark.parametrize(
     "call",

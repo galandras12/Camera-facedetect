@@ -1,10 +1,10 @@
 :root {
-  color-scheme: light dark;
+  color-scheme: dark;
   --bg: #14161a;
   --panel: #1e2128;
+  --border: #2b2f38;
   --text: #e8eaed;
   --muted: #9aa0a6;
-  --accent: #4f8cff;
   --online: #34a853;
   --offline: #ea4335;
 }
@@ -25,61 +25,63 @@ header {
   align-items: center;
   justify-content: space-between;
   gap: 0.75rem;
-  max-width: 1100px;
+  max-width: 1400px;
   margin: 0 auto;
   padding: 1.25rem 0;
-  border-bottom: 1px solid #2b2f38;
+  border-bottom: 1px solid var(--border);
 }
 
 h1 { margin: 0; font-size: 1.25rem; font-weight: 600; }
-h2 { margin: 0 0 0.75rem; font-size: 1rem; color: var(--muted); font-weight: 500; }
 
 .status {
-  padding: 0.3rem 0.7rem;
+  padding: 0.25rem 0.65rem;
   border-radius: 999px;
-  font-size: 0.85rem;
-  background: #2b2f38;
+  font-size: 0.8rem;
+  background: var(--border);
   color: var(--muted);
+  white-space: nowrap;
 }
 .status--online { background: rgba(52, 168, 83, 0.18); color: var(--online); }
 .status--offline { background: rgba(234, 67, 53, 0.18); color: var(--offline); }
 
-main { max-width: 1100px; margin: 1.5rem auto 0; }
+main { max-width: 1400px; margin: 1.5rem auto 0; }
 
-.camera {
-  background: var(--panel);
-  border: 1px solid #2b2f38;
-  border-radius: 12px;
-  padding: 1rem;
+/* Rácsos elrendezés: annyi oszlop, amennyi kifér 480 px-es minimum mellett. */
+.grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(min(480px, 100%), 1fr));
+  gap: 1rem;
 }
 
-.camera__image {
+.tile {
+  margin: 0;
+  background: var(--panel);
+  border: 1px solid var(--border);
+  border-radius: 12px;
+  overflow: hidden;
+}
+
+.tile__image {
   display: block;
   width: 100%;
-  height: auto;
-  border-radius: 8px;
+  aspect-ratio: 16 / 9;
+  object-fit: contain;
   background: #000;
 }
 
-.camera__meta {
-  display: grid;
-  grid-template-columns: max-content 1fr;
-  gap: 0.35rem 1rem;
-  margin: 1rem 0 0;
-  font-size: 0.9rem;
+.tile__caption {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 0.5rem;
+  padding: 0.7rem 0.9rem;
 }
-.camera__meta dt { color: var(--muted); }
-.camera__meta dd { margin: 0; overflow-wrap: anywhere; }
 
-code {
-  background: #12141a;
-  border-radius: 4px;
-  padding: 0.1rem 0.35rem;
-  font-size: 0.85em;
-}
+.tile__name { font-weight: 600; }
+.tile__description { color: var(--muted); font-size: 0.85rem; margin-left: auto; }
 
 footer {
-  max-width: 1100px;
+  max-width: 1400px;
   margin: 1.5rem auto 0;
   color: var(--muted);
   font-size: 0.85rem;

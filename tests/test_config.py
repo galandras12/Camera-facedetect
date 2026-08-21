@@ -295,29 +295,3 @@ class TestCameraUrl:
         assert camera.safe_url() == "rtsp://admin:***@10.0.0.1:554/stream1"
         assert "titkos" not in camera.safe_url()
 
-
-class TestPrimaryCamera:
-    """A 2. fázis a config.yaml első kameráját streameli."""
-
-    def test_first_camera_is_returned(self, tmp_path, monkeypatch):
-        monkeypatch.setenv("TEST_CAM_USER", "admin")
-        monkeypatch.setenv("TEST_CAM_PASS", "titkos")
-        config = load_config(write_config(tmp_path, BASE_CONFIG), env_path=None)
-
-        assert config.primary_camera().name == "bejarat"
-
-    def test_disabled_first_camera_is_an_error(self, tmp_path):
-        config = load_config(
-            write_config(
-                tmp_path,
-                """
-                cameras:
-                  - name: "kikapcsolt"
-                    enabled: false
-                    rtsp_url: "rtsp://1.2.3.4:554/stream1"
-                """,
-            ),
-            env_path=None,
-        )
-        with pytest.raises(ConfigError, match="ki van kapcsolva"):
-            config.primary_camera()

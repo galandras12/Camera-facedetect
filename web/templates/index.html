@@ -3,50 +3,70 @@
 <head>
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
-  <title>{{ app_name }} - {{ camera.name }}</title>
+  <title>{{ app_name }}</title>
   <link rel="stylesheet" href="/static/style.css">
 </head>
 <body>
   <header>
     <h1>{{ app_name }}</h1>
-    <span id="status" class="status status--unknown">állapot lekérése...</span>
+    <span id="summary" class="status status--unknown">állapot lekérése...</span>
   </header>
 
   <main>
-    <section class="camera">
-      <h2>{{ camera.description or camera.name }}</h2>
-      <!-- Az MJPEG stream sima <img> tagben jelenik meg, JavaScript nélkül. -->
-      <img class="camera__image" src="{{ stream_path }}" alt="{{ camera.name }} élő kép">
-      <dl class="camera__meta">
-        <dt>Kamera</dt><dd>{{ camera.name }}</dd>
-        <dt>Forrás</dt><dd><code>{{ camera_url }}</code></dd>
-        <dt>Stream</dt><dd><code>{{ stream_path }}</code></dd>
-      </dl>
-    </section>
+    <!-- CSS grid: a csempék száma a képernyő szélességéhez igazodik. -->
+    <div class="grid">
+      {% for camera in cameras %}
+      <figure class="tile" data-camera="{{ camera.name }}">
+        <!-- Az MJPEG stream sima <img> tagben jelenik meg, JavaScript nélkül. -->
+        <img class="tile__image" src="{{ camera.stream_path }}" alt="{{ camera.name }} élő kép">
+        <figcaption class="tile__caption">
+          <span class="tile__name">{{ camera.name }}</span>
+          <span class="tile__status status status--unknown">...</span>
+          {% if camera.description %}
+          <span class="tile__description">{{ camera.description }}</span>
+          {% endif %}
+        </figcaption>
+      </figure>
+      {% endfor %}
+    </div>
   </main>
 
   <footer>
-    <p>2. fázis: egy kamera élő képe. A több kamerás nézet és a felismerés később jön.</p>
+    <p>{{ cameras | length }} kamera. Az élő kép MJPEG streamként érkezik, kameránként külön szálon olvasva.</p>
   </footer>
 
   <script>
-    // Az állapotjelző 3 másodpercenként frissül a /health végpontról.
-    const badge = document.getElementById("status");
+    // Az állapotjelzők 3 másodpercenként frissülnek a /health végpontról.
+    const summary = document.getElementById("summary");
+
+    function setBadge(element, text, modifier) {
+      element.textContent = text;
+      element.className = `${element.classList.contains("tile__status") ? "tile__status " : ""}status status--${modifier}`;
+    }
 
     async function refreshStatus() {
       try {
         const response = await fetch("/health", { cache: "no-store" });
         const data = await response.json();
-        if (data.connected) {
-          badge.textContent = `élő - ${data.fps} FPS - ${data.frames_received} képkocka`;
-          badge.className = "status status--online";
-        } else {
-          badge.textContent = `nincs kapcsolat - ${data.last_error || "csatlakozás folyamatban"}`;
-          badge.className = "status status--offline";
+
+        setBadge(
+          summary,
+          `${data.cameras_connected}/${data.cameras_total} kamera él`,
+          data.cameras_connected === data.cameras_total ? "online" : "offline"
+        );
+
+        for (const camera of data.cameras) {
+          const tile = document.querySelector(`.tile[data-camera="${camera.camera}"]`);
+          if (!tile) continue;
+          const badge = tile.querySelector(".tile__status");
+          if (camera.connected) {
+            setBadge(badge, `élő - ${camera.fps} FPS`, "online");
+          } else {
+            setBadge(badge, camera.last_error || "csatlakozás...", "offline");
+          }
         }
       } catch (error) {
-        badge.textContent = "a szerver nem válaszol";
-        badge.className = "status status--offline";
+        setBadge(summary, "a szerver nem válaszol", "offline");
       }
     }
 

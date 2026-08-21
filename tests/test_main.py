@@ -85,23 +85,25 @@ def test_missing_config_returns_error_code(tmp_path, capsys):
     assert "Konfigurációs hiba" in capsys.readouterr().err
 
 
-def test_disabled_first_camera_is_reported(tmp_path, capsys):
+def test_no_enabled_camera_is_reported(tmp_path, capsys):
     content = CONFIG.replace(
         '  - name: "bejarat"\n', '  - name: "bejarat"\n    enabled: false\n'
     )
-    exit_code = run_main(tmp_path, "--check-camera", content=content)
+    exit_code = run_main(tmp_path, "--check-cameras", content=content)
 
-    assert exit_code == 2
-    assert "ki van kapcsolva" in capsys.readouterr().out
+    assert exit_code == 1
+    assert "Nincs engedélyezett kamera" in capsys.readouterr().out
 
 
 @pytest.mark.skipif(pytest.importorskip("cv2") is None, reason="az OpenCV szükséges")
-def test_check_camera_fails_on_unreachable_camera(tmp_path, capsys):
-    """Elérhetetlen kamera: hibakód és beszédes üzenet, nem összeomlás."""
+def test_check_cameras_fails_on_unreachable_cameras(tmp_path, capsys):
+    """Elérhetetlen kamerák: hibakód és beszédes üzenet, nem összeomlás."""
     content = CONFIG.replace("rtsp://10.0.0.1:554/stream1", "rtsp://127.0.0.1:1/stream1")
-    exit_code = run_main(tmp_path, "--check-camera", content=content)
+    content = content.replace('    enabled: false\n', "")
+    exit_code = run_main(tmp_path, "--check-cameras", content=content)
     output = capsys.readouterr().out
 
     assert exit_code == 1
     assert "SIKERTELEN" in output
     assert "Ellenőrizd" in output
+    assert "Kamera teszt: 0/2 sikeres." in output

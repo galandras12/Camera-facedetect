@@ -20,6 +20,7 @@ from typing import Any
 
 import cv2
 
+from capture.frame_store import FrameStore
 from core.config import CameraConfig, CaptureConfig
 
 logger = logging.getLogger(__name__)
@@ -69,16 +70,22 @@ class CameraStream:
         stream.stop()
     """
 
-    def __init__(self, camera: CameraConfig, capture: CaptureConfig) -> None:
+    def __init__(
+        self,
+        camera: CameraConfig,
+        capture: CaptureConfig,
+        store: FrameStore | None = None,
+    ) -> None:
+        """:param store: közös képkocka tároló; ha nincs megadva, sajátot kap."""
         self.camera = camera
         self.capture_config = capture
+        self.store = store if store is not None else FrameStore()
+        self.store.register(camera.name)
         self._interval = 1.0 / capture.target_fps if capture.target_fps > 0 else 0.0
 
         self._thread: threading.Thread | None = None
         self._stop_event = threading.Event()
-        self._frame_event = threading.Event()
         self._lock = threading.Lock()
-        self._latest: Frame | None = None
         self._stats = StreamStats()
 
     # -- életciklus ---------------------------------------------------------
@@ -98,21 +105,32 @@ class CameraStream:
         logger.info("[%s] Stream szál elindítva: %s", self.camera.name, self.camera.safe_url())
         return self
 
-    def stop(self, timeout: float = 5.0) -> None:
-        """Leállítja a háttérszálat és felszabadítja a kapcsolatot."""
+    def request_stop(self) -> None:
+        """Jelez a szálnak, hogy álljon le - de nem vár rá.
+
+        Több kamera leállításakor előbb mindegyiknek jelzünk, és csak utána
+        várjuk meg őket, hogy a leállás ne kameránként sorban történjen.
+        """
         self._stop_event.set()
-        self._frame_event.set()
+        self.store.notify(self.camera.name)
+
+    def stop(self, timeout: float = 5.0) -> None:
+        """Leállítja a háttérszálat és megvárja a befejeződését."""
+        self.request_stop()
         thread = self._thread
+        self._thread = None
         if thread and thread.is_alive():
             thread.join(timeout=timeout)
             if thread.is_alive():
-                # Az OpenCV kapcsolatnyitása nem szakítható meg; a szál démon,
-                # így legkésőbb a folyamat végén megszűnik.
+                # Egy elérhetetlen kameránál a szál az OpenCV kapcsolatnyitásában
+                # várakozik, ami nem szakítható meg. Démon szálról van szó, így
+                # nem tartja életben a folyamatot: a kilépéskor megszűnik.
                 logger.warning(
-                    "[%s] A stream szál még zárja a kapcsolatot (%.0f mp után is fut).",
+                    "[%s] A stream szál még a kapcsolatnyitásban vár (%.0f mp). "
+                    "Démon szál, a folyamattal együtt megszűnik.",
                     self.camera.name, timeout,
                 )
-        self._thread = None
+                return
         logger.info("[%s] Stream szál leállítva", self.camera.name)
 
     def __enter__(self) -> "CameraStream":
@@ -138,15 +156,11 @@ class CameraStream:
 
     def read(self) -> Frame | None:
         """A legutóbbi képkocka (blokkolás nélkül); ``None``, ha még nincs."""
-        with self._lock:
-            return self._latest
+        return self.store.get(self.camera.name)
 
     def wait_for_frame(self, timeout: float = 10.0) -> Frame | None:
         """Vár a következő friss képkockára, majd visszaadja."""
-        self._frame_event.clear()
-        if self._frame_event.wait(timeout=timeout):
-            return self.read()
-        return None
+        return self.store.wait_for_frame(self.camera.name, timeout=timeout)
 
     # -- belső: kapcsolat ---------------------------------------------------
     def _apply_ffmpeg_options(self) -> None:
@@ -214,13 +228,13 @@ class CameraStream:
                 last_frame_at=now,
                 last_error=None,
             )
-            self._latest = Frame(
+            frame = Frame(
                 camera_name=self.camera.name,
                 image=image,
                 timestamp=now,
                 index=self._stats.frames_received,
             )
-        self._frame_event.set()
+        self.store.publish(frame)
 
     def _mark_disconnected(self, error: str, *, count_reconnect: bool = False) -> None:
         with self._lock:

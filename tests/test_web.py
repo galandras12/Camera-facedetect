@@ -1,4 +1,4 @@
-"""A FastAPI végpontok tesztjei (TestClient-tel, valódi kamera nélkül)."""
+"""A FastAPI végpontok tesztjei (valódi kamera nélkül, generált videóból)."""
 
 from __future__ import annotations
 
@@ -20,9 +20,13 @@ from web import create_app  # noqa: E402
 JPEG_MAGIC = b"\xff\xd8\xff"
 
 
+def camera_threads() -> list[threading.Thread]:
+    return [t for t in threading.enumerate() if t.name.startswith("camera-")]
+
+
 @pytest.fixture
 def client(app_config):
-    """Elindított alkalmazás - a lifespan indítja a kamerastreamet is."""
+    """Elindított alkalmazás - a lifespan indítja a kamerákat is."""
     with TestClient(create_app(app_config)) as test_client:
         yield test_client
 
@@ -56,84 +60,120 @@ def live_server(app_config):
         thread.join(timeout=15)
 
 
-def test_index_page_shows_the_stream(client, app_config):
-    response = client.get("/")
+class TestIndexPage:
+    def test_every_camera_gets_a_tile(self, client):
+        response = client.get("/")
 
-    assert response.status_code == 200
-    assert 'src="/stream/teszt"' in response.text
-    assert app_config.name in response.text
-
-
-def test_stylesheet_is_served(client):
-    response = client.get("/static/style.css")
-
-    assert response.status_code == 200
-    assert "camera__image" in response.text
-
-
-def test_stream_endpoint_returns_mjpeg(live_server):
-    """Végtelen MJPEG folyam: valódi szerverrel teszteljük, néhány képkockát olvasva.
-
-    (A FastAPI TestClient nem tud lekapcsolódni egy soha véget nem érő
-    válaszról, ezért indul itt igazi uvicorn szerver.)
-    """
-    with httpx.stream("GET", f"{live_server}/stream/teszt", timeout=15) as response:
         assert response.status_code == 200
-        assert response.headers["content-type"].startswith("multipart/x-mixed-replace")
+        assert 'src="/stream/teszt"' in response.text
+        assert 'src="/stream/teszt2"' in response.text
+        assert response.text.count('class="tile"') == 2
 
-        payload = b""
-        for chunk in response.iter_bytes():
-            payload += chunk
-            if payload.count(b"--frame") >= 2:
+    def test_tiles_are_labelled_with_camera_names(self, client):
+        text = client.get("/").text
+
+        assert '<span class="tile__name">teszt</span>' in text
+        assert '<span class="tile__name">teszt2</span>' in text
+        assert "Masodik kamera" in text
+
+    def test_grid_layout_is_used(self, client):
+        assert 'class="grid"' in client.get("/").text
+        assert "grid-template-columns" in client.get("/static/style.css").text
+
+
+class TestStreamEndpoint:
+    @pytest.mark.parametrize("camera_id", ["teszt", "teszt2"])
+    def test_stream_returns_mjpeg(self, live_server, camera_id):
+        """Végtelen MJPEG folyam: valódi szerverrel teszteljük, pár képkockát olvasva.
+
+        (A FastAPI TestClient nem tud lekapcsolódni egy soha véget nem érő
+        válaszról, ezért indul itt igazi uvicorn szerver.)
+        """
+        with httpx.stream("GET", f"{live_server}/stream/{camera_id}", timeout=20) as response:
+            assert response.status_code == 200
+            assert response.headers["content-type"].startswith("multipart/x-mixed-replace")
+
+            payload = b""
+            for chunk in response.iter_bytes():
+                payload += chunk
+                if payload.count(b"--frame") >= 2:
+                    break
+
+        assert payload.startswith(b"--frame\r\n")
+        assert b"Content-Type: image/jpeg" in payload
+        assert JPEG_MAGIC in payload
+
+    def test_two_streams_can_run_at_the_same_time(self, live_server):
+        """Két csempe egyszerre nyitva - ezt csinálja a böngésző is."""
+        first = httpx.stream("GET", f"{live_server}/stream/teszt", timeout=20)
+        second = httpx.stream("GET", f"{live_server}/stream/teszt2", timeout=20)
+        with first as response_a, second as response_b:
+            for response in (response_a, response_b):
+                payload = b""
+                for chunk in response.iter_bytes():
+                    payload += chunk
+                    if payload.count(b"--frame") >= 1:
+                        break
+                assert JPEG_MAGIC in payload
+
+    def test_unknown_camera_returns_404(self, client):
+        response = client.get("/stream/nincs_ilyen")
+
+        assert response.status_code == 404
+        detail = response.json()["detail"]
+        assert "teszt" in detail and "teszt2" in detail
+
+
+class TestHealth:
+    def test_health_lists_every_camera(self, client):
+        body = client.get("/health").json()
+
+        assert body["cameras_total"] == 2
+        assert [item["camera"] for item in body["cameras"]] == ["teszt", "teszt2"]
+        assert all(item["running"] for item in body["cameras"])
+
+    def test_health_reports_connection_state(self, client):
+        deadline = time.time() + 15
+        while time.time() < deadline:
+            body = client.get("/health").json()
+            if body["cameras_connected"] == 2:
                 break
+            time.sleep(0.2)
 
-    assert payload.startswith(b"--frame\r\n")
-    assert b"Content-Type: image/jpeg" in payload
-    assert JPEG_MAGIC in payload
+        assert body["status"] == "ok"
+        assert body["cameras_connected"] == 2
+        assert all(item["frames_received"] > 0 for item in body["cameras"])
 
+    def test_passwords_are_never_exposed(self, app_config):
+        secret = CameraConfig(
+            name="titkos",
+            rtsp_url="rtsp://admin:szupertitkos@10.0.0.1:554/stream1",
+            description="Titkos",
+        )
+        config = type(app_config)(**{**vars(app_config), "cameras": [secret]})
 
-def test_index_page_is_served_by_real_server(live_server):
-    response = httpx.get(f"{live_server}/", timeout=10)
-
-    assert response.status_code == 200
-    assert 'src="/stream/teszt"' in response.text
-
-
-def test_unknown_camera_returns_404(client):
-    response = client.get("/stream/nincs_ilyen")
-
-    assert response.status_code == 404
-    assert "config.yaml" in response.json()["detail"]
-
-
-def test_health_reports_stream_state(client):
-    response = client.get("/health")
-    body = response.json()
-
-    assert response.status_code == 200
-    assert body["camera"] == "teszt"
-    assert body["running"] is True
-    assert body["status"] in {"ok", "disconnected"}
-    assert "frames_received" in body
+        with TestClient(create_app(config)) as client:
+            assert "szupertitkos" not in client.get("/health").text
+            assert "szupertitkos" not in client.get("/").text
 
 
-def test_health_hides_password(app_config):
-    """A jelszó a JSON válaszba sem kerülhet bele."""
-    secret_camera = CameraConfig(
-        name="teszt",
-        rtsp_url="rtsp://admin:szupertitkos@10.0.0.1:554/stream1",
-        description="Titkos",
-    )
-    config = type(app_config)(**{**vars(app_config), "cameras": [secret_camera]})
+class TestLifecycle:
+    def test_cameras_stop_when_the_server_stops(self, app_config):
+        """Graceful shutdown: a szerver leállása után nem marad kameraszál."""
+        before = len(camera_threads())
 
-    with TestClient(create_app(config)) as client:
-        assert "szupertitkos" not in client.get("/health").text
-        assert "szupertitkos" not in client.get("/").text
+        with TestClient(create_app(app_config)) as client:
+            client.get("/health")
+            assert len(camera_threads()) >= before + 2
 
+        deadline = time.time() + 10
+        while time.time() < deadline and len(camera_threads()) > before:
+            time.sleep(0.1)
+        assert len(camera_threads()) == before
 
-def test_disabled_first_camera_is_rejected(app_config):
-    disabled = CameraConfig(name="teszt", rtsp_url="rtsp://10.0.0.1:554/stream1", enabled=False)
-    config = type(app_config)(**{**vars(app_config), "cameras": [disabled]})
+    def test_config_without_enabled_cameras_is_rejected(self, app_config):
+        disabled = CameraConfig(name="a", rtsp_url="rtsp://10.0.0.1:554/stream1", enabled=False)
+        config = type(app_config)(**{**vars(app_config), "cameras": [disabled]})
 
-    with pytest.raises(ConfigError, match="ki van kapcsolva"):
-        create_app(config)
+        with pytest.raises(ConfigError, match="Egyetlen engedélyezett kamera sincs"):
+            create_app(config)

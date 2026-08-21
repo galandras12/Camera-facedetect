@@ -1,137 +1,122 @@
-# Otthoni kamera-megfigyelő rendszer
+# Home Camera Surveillance System
 
-Saját gépen futtatható, Python alapú megfigyelő rendszer TAPO IP kamerákhoz.
-Cél: több kamera RTSP streamjének egyidejű feldolgozása valós idejű objektum-,
-állat- és személyfelismeréssel, arcfelismeréssel és arcmentéssel, webes felületen.
+A self-hosted, Python-based surveillance system for TAPO IP cameras.
+Goal: process the RTSP streams of several cameras at once, with real-time
+object, animal and person detection, face recognition and face capture,
+presented on a web interface.
 
-A rendszer 7 fázisban épül fel. **Jelenlegi állapot: 2. fázis kész -
-egy kamera élő képe böngészőben.**
+Hungarian version: [README.hu.md](README.hu.md) ·
+Setup guide: [INSTRUCTION.md](INSTRUCTION.md) ·
+Change history: [CHANGELOG.md](CHANGELOG.md)
 
-## Mit tud most
+The system is built in 7 phases. **Current state: phase 3 complete —
+multiple cameras streaming live in a grid view.**
 
-- Konfiguráció külső `config.yaml`-ből, titkok `.env`-ből (`${VALTOZO}` feloldás)
-- RTSP stream olvasása OpenCV-vel, külön szálon, mindig a legfrissebb képkockával
-- Kapcsolódási hiba esetén beszédes hibaüzenet és automatikus újrapróbálkozás
-  (alapértelmezés: 5 másodpercenként), a szerver leállása nélkül
-- FastAPI szerver MJPEG végponttal: `/stream/{camera_id}`
-- Egyszerű HTML oldal, ami `<img>` taggel jeleníti meg az élő képet
-- Ha nincs kép, a stream „nincs kapcsolat" táblát küld, nem törik meg
-- Naplózás konzolra és forgatott naplófájlba, szintekkel
+## What works today
 
-Jelenleg **a `config.yaml` első kamerája** jelenik meg. Felismerés, adatbázis
-és több kamerás nézet a következő fázisokban jön.
+**Configuration and logging (phase 1)**
+- Every setting lives in `config.yaml`; secrets are resolved from `.env`
+  through `${VARIABLE}` references, with `${VARIABLE:-default}` fallbacks
+- Full validation with clear error messages: unknown keys, bad RTSP scheme,
+  duplicate camera names, out-of-range thresholds
+- Logging to console and to a rotating log file, with configurable levels
+- Passwords never reach the log or any HTTP response — URLs are masked as
+  `rtsp://admin:***@...`
 
-## Telepítés
+**Camera streams (phases 2–3)**
+- `CameraStream` connects to an RTSP URL with OpenCV and reads frames on a
+  dedicated thread
+- The decoder buffer is drained continuously (`grab`) while frames are only
+  decoded at the configured FPS (`retrieve`), so consumers always get the
+  newest image instead of the head of a backed-up queue
+- On a connection error the thread does not die: it reports what to check
+  and retries every 5 seconds (configurable)
+- Every enabled camera starts at once, each on its own thread, all publishing
+  into one thread-safe `FrameStore`
+- Graceful shutdown: on Ctrl+C every camera thread is stopped in parallel,
+  and no zombie process is left behind
+
+**Web interface (phases 2–3)**
+- FastAPI server with an MJPEG endpoint per camera: `/stream/{camera_id}`
+- Responsive CSS grid: one tile per camera, labelled with the camera name,
+  description and a live status badge
+- `/health` returns the state of every camera as JSON (connected, FPS,
+  frames received, reconnects, last error)
+- When a camera is unavailable the stream keeps running and shows a
+  "no signal" placeholder instead of breaking the page
+
+**Not implemented yet:** object and face detection, the database layer and
+event storage. Those modules exist as documented interface stubs.
+
+## Quick start
 
 ```bash
-python3 -m venv .venv
-source .venv/bin/activate          # Windows: .venv\Scripts\activate
+python3 -m venv .venv && source .venv/bin/activate
 pip install -r requirements.txt
-
-cp .env.example .env               # ide jönnek a kamera hozzáférési adatok
+cp .env.example .env          # fill in camera host, user and password
+python main.py --check-cameras   # verify the cameras are reachable
+python main.py                   # start the web server
 ```
 
-A `.env`-ben az első kamera adatai kötelezőek:
+Then open <http://localhost:8000/>. Full details in
+[INSTRUCTION.md](INSTRUCTION.md).
 
-```ini
-CAM_BEJARAT_HOST=192.168.0.101
-CAM_BEJARAT_USER=kamera_felhasznalo
-CAM_BEJARAT_PASS=kamera_jelszo
+## Endpoints
+
+| URL | Description |
+|-----|-------------|
+| `/` | grid view with one live tile per camera |
+| `/stream/{camera_id}` | raw MJPEG stream (`camera_id` is the camera's `name`) |
+| `/health` | JSON status of every camera |
+
+## Project layout
+
+```
+capture/     camera streams: CameraStream, CameraManager, FrameStore
+core/        configuration loading, logging
+web/         FastAPI app, MJPEG streaming, templates, static files
+detection/   YOLO + face recognition        (interface stub)
+storage/     DB models, file storage        (interface stub)
+faces/       saved faces (known/unknown)
+events/      saved event images
+tests/       automated tests
+config.yaml  configuration
+main.py      entry point
 ```
 
-> A TAPO kamerákhoz a TAPO appban kell létrehozni egy „Kamera fiók"-ot
-> (Beállítások → Speciális beállítások → Kamera fiók). Az RTSP útvonalak:
-> `/stream1` (HD) és `/stream2` (kisebb felbontás). A `config.yaml` a
-> `rtsp://felhasznalo:jelszo@kamera_ip:554/stream1` formátumot használja,
-> az adatok a `.env`-ből behelyettesítve.
+## Design notes
 
-## Futtatás
+**Why threads and not processes?** Reading cameras is I/O-bound work: the
+thread spends most of its time waiting for network packets, and the H.264
+decoding happens in OpenCV's native FFmpeg layer, which releases the GIL.
+Processes would force every frame — a multi-megabyte numpy array — through
+pickling or shared memory on every hop, and would make shutdown and error
+handling considerably harder. If a later phase makes detection genuinely
+CPU-bound in pure Python, that layer is the one to move into processes; the
+`FrameStore` boundary is designed so this can change without touching callers.
 
-```bash
-python main.py                     # webszerver indítása
-python main.py --check             # csak a konfiguráció ellenőrzése
-python main.py --check-camera      # kamerakapcsolat tesztelése, szerver nélkül
-python main.py --host 0.0.0.0      # elérhetővé tétel a házi hálózaton
-python main.py --port 8080
-```
+**Why keep only the latest frame?** In a surveillance system an old frame is
+worthless. A growing queue would only add memory pressure and latency, so
+`FrameStore` keeps exactly one frame per camera — the newest one.
 
-Indulás után a naplóban megjelenik a pontos cím. Alapértelmezés szerint:
-
-| Cím | Mit ad |
-|-----|--------|
-| <http://localhost:8000/> | HTML oldal az élő képpel |
-| <http://localhost:8000/stream/bejarat> | nyers MJPEG stream (`camera_id` = a kamera neve) |
-| <http://localhost:8000/health> | JSON állapot: kapcsolódás, FPS, képkockaszám |
-
-Leállítás: `Ctrl+C`.
-
-### Tesztek
+## Tests
 
 ```bash
 python -m pytest tests -q
 ```
 
-A tesztek generált videófájlt használnak kamera helyett, így valódi hardver
-nélkül is lefutnak.
+95 tests, no camera hardware required: the suite generates a video file and
+uses it as a camera source, and exercises the HTTP endpoints against a real
+uvicorn server.
 
-## Projektstruktúra
+## Phases
 
-```
-capture/     kamerastream kezelés (CameraStream kész, CameraManager stub)
-core/        konfiguráció betöltés, naplózás
-web/         FastAPI app, MJPEG streamelés, templates, static
-detection/   YOLO + arcfelismerés         (stub - következő fázisok)
-storage/     DB modellek, fájlmentés      (stub - következő fázis)
-faces/       mentett arcok (known/unknown)
-events/      mentett esemény-képek
-tests/       automata tesztek
-config.yaml  konfiguráció
-main.py      belépési pont
-```
-
-## Konfiguráció
-
-Minden beállítás a `config.yaml`-ben van, magyarázó kommentekkel. A titkok
-`${VALTOZO}` hivatkozással a `.env`-ből oldódnak fel; a `${VALTOZO:-alapertek}`
-forma alapértelmezést is megad. A jelszavak soha nem kerülnek a naplóba és a
-`/health` válaszba sem — az URL maszkolva jelenik meg (`rtsp://admin:***@...`).
-
-| Kulcs | Jelentés |
-|-------|----------|
-| `app.log_level` / `log_file` | naplózási szint és naplófájl |
-| `cameras[].name` | egyedi kameranév, ez a `camera_id` az URL-ben |
-| `cameras[].rtsp_url` | RTSP URL (hitelesítéssel vagy anélkül) |
-| `cameras[].username` / `password` | ha az URL nem tartalmazza a hitelesítést |
-| `cameras[].enabled` | a kamera aktív-e |
-| `capture.target_fps` | másodpercenként kiolvasott képkockák száma |
-| `capture.rtsp_transport` | `tcp` (stabilabb) vagy `udp` |
-| `capture.reconnect_delay_seconds` | hiba után ennyi mp múlva próbálkozunk újra |
-| `capture.read_timeout_seconds` | ennyi képkocka nélküli mp után újracsatlakozás |
-| `capture.resize_width` | átméretezés szélessége (üres = eredeti felbontás) |
-| `web.host` / `web.port` | a szerver címe és portja |
-| `web.stream_fps` / `jpeg_quality` | az MJPEG stream sűrűsége és minősége |
-| `detection.*` | felismerési küszöbök (a következő fázisokhoz) |
-| `storage.*` | adatbázis és mentési útvonalak (a következő fázisokhoz) |
-
-## Hibakeresés
-
-| Tünet | Teendő |
-|-------|--------|
-| `Hiányzó környezeti változó` | nincs `.env`, vagy hiányzik belőle egy változó |
-| `Nem sikerült csatlakozni` | `python main.py --check-camera`; IP, felhasználó/jelszó, RTSP engedélyezés ellenőrzése |
-| A böngészőben „NINCS KEP" tábla | a kamera nem elérhető; a napló mutatja az okot, a rendszer 5 mp-enként újrapróbálkozik |
-| Szaggatott kép | kisebb `capture.target_fps` / `web.stream_fps`, vagy `/stream2` használata |
-| Magas CPU-használat | kisebb `resize_width`, `jpeg_quality` vagy FPS |
-| A telefonról nem érhető el | `python main.py --host 0.0.0.0`, és a tűzfalon engedélyezd a portot |
-
-## Fázisok
-
-| Fázis | Tartalom | Állapot |
-|-------|----------|---------|
-| 1 | Alapváz: struktúra, konfiguráció, naplózás, stubok | ✅ kész |
-| 2 | Egy kamera élő képe weben (RTSP → MJPEG) | ✅ kész |
-| 3 | YOLOv8 objektum-, állat- és személyfelismerés | tervezett |
-| 4 | Arcfelismerés és arcmentés (known / unknown) | tervezett |
-| 5 | SQLite + SQLAlchemy, esemény- és fájlmentés | tervezett |
-| 6 | Több kamera párhuzamosan, webes áttekintő nézet | tervezett |
-| 7 | Finomhangolás, értesítések, üzemeltetés | tervezett |
+| Phase | Content | State |
+|-------|---------|-------|
+| 1 | Skeleton: structure, configuration, logging, stubs | ✅ done |
+| 2 | One camera live on the web (RTSP → MJPEG) | ✅ done |
+| 3 | Multiple cameras in parallel, grid view, graceful shutdown | ✅ done |
+| 4 | YOLOv8 object, animal and person detection | planned |
+| 5 | Face recognition and face capture (known / unknown) | planned |
+| 6 | SQLite + SQLAlchemy, event and file storage | planned |
+| 7 | Tuning, notifications, operations | planned |

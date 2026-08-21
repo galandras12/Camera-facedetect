@@ -59,8 +59,17 @@ def video_camera(video_file) -> CameraConfig:
 
 
 @pytest.fixture
-def app_config(video_camera, capture_config, tmp_path) -> AppConfig:
-    """Teljes konfiguráció a webes teszteléshez."""
+def video_cameras(video_file) -> list[CameraConfig]:
+    """Két kamera ugyanarra a forrásra - a több kamerás nézet teszteléséhez."""
+    return [
+        CameraConfig(name="teszt", rtsp_url=str(video_file), description="Elso kamera"),
+        CameraConfig(name="teszt2", rtsp_url=str(video_file), description="Masodik kamera"),
+    ]
+
+
+@pytest.fixture
+def app_config(video_cameras, capture_config, tmp_path) -> AppConfig:
+    """Teljes konfiguráció a webes teszteléshez, két kamerával."""
     return AppConfig(
         name="teszt rendszer",
         log_level="INFO",
@@ -76,5 +85,5 @@ def app_config(video_camera, capture_config, tmp_path) -> AppConfig:
             known_faces_dir=tmp_path / "faces" / "known",
             unknown_faces_dir=tmp_path / "faces" / "unknown",
         ),
-        cameras=[video_camera],
+        cameras=video_cameras,
     )

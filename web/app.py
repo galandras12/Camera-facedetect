@@ -1,13 +1,13 @@
-"""FastAPI alkalmazás: egy kamera élő képe MJPEG streamként.
+"""FastAPI alkalmazás: az összes konfigurált kamera élő képe rácsos nézetben.
 
 Végpontok:
 
-- ``GET /``                      áttekintő oldal az élő képpel
+- ``GET /``                      áttekintő oldal, kameránként egy csempével
 - ``GET /stream/{camera_id}``    MJPEG élőkép (``multipart/x-mixed-replace``)
-- ``GET /health``                a stream állapota JSON-ben
+- ``GET /health``                minden kamera állapota JSON-ben
 
-A 2. fázisban csak a ``config.yaml`` első kamerája érhető el; a több kamerás
-kezelés egy későbbi fázisban jön.
+A kamerák a szerver indulásakor egyszerre indulnak, és a szerver leállásakor
+(Ctrl+C) rendezetten leállnak.
 """
 
 from __future__ import annotations
@@ -22,8 +22,8 @@ from fastapi.responses import StreamingResponse
 from fastapi.staticfiles import StaticFiles
 from fastapi.templating import Jinja2Templates
 
-from capture import CameraStream
-from core.config import AppConfig
+from capture import CameraManager
+from core.config import AppConfig, ConfigError
 from web.streaming import MEDIA_TYPE, mjpeg_frames
 
 logger = logging.getLogger(__name__)
@@ -37,66 +37,78 @@ def create_app(config: AppConfig) -> FastAPI:
 
     :param config: a betöltött konfiguráció
     :returns: a futtatható FastAPI példány
+    :raises ConfigError: ha egyetlen engedélyezett kamera sincs
     """
-    camera = config.primary_camera()
+    cameras = config.enabled_cameras()
+    if not cameras:
+        raise ConfigError(
+            "Egyetlen engedélyezett kamera sincs a konfigurációban. "
+            "Állítsd legalább az egyik kamera 'enabled' értékét true-ra."
+        )
     templates = Jinja2Templates(directory=str(TEMPLATES_DIR))
 
     @asynccontextmanager
     async def lifespan(app: FastAPI) -> AsyncIterator[None]:
-        """A kamerastream a szerver indulásakor indul, leálláskor leáll."""
-        stream = CameraStream(camera, config.capture)
-        app.state.camera_stream = stream
-        stream.start()
+        """A kamerák a szerver indulásakor indulnak, leálláskor leállnak."""
+        manager = CameraManager(cameras, config.capture)
+        app.state.manager = manager
+        manager.start_all()
         logger.info(
-            "Webes felület kész. Kamera: '%s' | MJPEG: /stream/%s", camera.name, camera.name
+            "Webes felület kész. Kamerák (%d): %s", len(manager), ", ".join(manager.names)
         )
         try:
             yield
         finally:
-            stream.stop()
+            # Ctrl+C esetén is lefut: minden kameraszál rendezetten leáll.
+            logger.info("Leállítás: kameraszálak zárása...")
+            manager.stop_all()
 
-    app = FastAPI(title=config.name, version="0.2.0", lifespan=lifespan)
+    app = FastAPI(title=config.name, version="0.3.0", lifespan=lifespan)
     app.state.config = config
-    app.state.camera_config = camera
 
     if STATIC_DIR.is_dir():
         app.mount("/static", StaticFiles(directory=str(STATIC_DIR)), name="static")
 
-    def get_stream(app: FastAPI, camera_id: str) -> CameraStream:
-        """A kért kamera streamje, vagy 404 beszédes üzenettel."""
-        if camera_id != camera.name:
-            raise HTTPException(
-                status_code=404,
-                detail=(
-                    f"Ismeretlen kamera: '{camera_id}'. Jelenleg csak a config.yaml "
-                    f"első kamerája érhető el: '{camera.name}'."
-                ),
-            )
-        stream: CameraStream | None = getattr(app.state, "camera_stream", None)
-        if stream is None:
-            raise HTTPException(status_code=503, detail="A kamerastream még nem indult el.")
-        return stream
+    def get_manager(request: Request) -> CameraManager:
+        manager: CameraManager | None = getattr(request.app.state, "manager", None)
+        if manager is None:
+            raise HTTPException(status_code=503, detail="A kamerák még nem indultak el.")
+        return manager
 
     @app.get("/", include_in_schema=False)
     async def index(request: Request):
-        """Áttekintő oldal az élő képpel."""
+        """Áttekintő oldal: minden kamera egy-egy csempeként."""
         return templates.TemplateResponse(
             request,
             "index.html",
             {
                 "app_name": config.name,
-                "camera": camera,
-                "camera_url": camera.safe_url(),
-                "stream_path": f"/stream/{camera.name}",
+                "cameras": [
+                    {
+                        "name": camera.name,
+                        "description": camera.description,
+                        "url": camera.safe_url(),
+                        "stream_path": f"/stream/{camera.name}",
+                    }
+                    for camera in cameras
+                ],
             },
         )
 
     @app.get("/stream/{camera_id}")
     async def stream_camera(camera_id: str, request: Request) -> StreamingResponse:
-        """A kamera élő képe MJPEG streamként."""
-        stream = get_stream(request.app, camera_id)
+        """Egy kamera élő képe MJPEG streamként."""
+        manager = get_manager(request)
+        if camera_id not in manager:
+            raise HTTPException(
+                status_code=404,
+                detail=(
+                    f"Ismeretlen kamera: '{camera_id}'. "
+                    f"Elérhető kamerák: {', '.join(manager.names)}."
+                ),
+            )
         return StreamingResponse(
-            mjpeg_frames(stream, config.web),
+            mjpeg_frames(manager.get(camera_id), config.web),
             media_type=MEDIA_TYPE,
             headers={
                 "Cache-Control": "no-cache, no-store, must-revalidate",
@@ -107,19 +119,30 @@ def create_app(config: AppConfig) -> FastAPI:
 
     @app.get("/health")
     async def health(request: Request) -> dict:
-        """A stream állapota: fut-e, kapcsolódik-e, hány képkocka érkezett."""
-        stream = get_stream(request.app, camera.name)
-        stats = stream.stats
+        """Minden kamera állapota: kapcsolódás, FPS, képkockaszám, hibák."""
+        manager = get_manager(request)
+        cameras_status = []
+        for stream in manager.streams():
+            stats = stream.stats
+            cameras_status.append(
+                {
+                    "camera": stream.name,
+                    "description": stream.camera.description,
+                    "url": stream.camera.safe_url(),
+                    "running": stream.is_running,
+                    "connected": stats.connected,
+                    "fps": round(stats.fps, 1),
+                    "frames_received": stats.frames_received,
+                    "reconnects": stats.reconnects,
+                    "last_error": stats.last_error,
+                }
+            )
+        connected = sum(1 for item in cameras_status if item["connected"])
         return {
-            "status": "ok" if stats.connected else "disconnected",
-            "camera": camera.name,
-            "url": camera.safe_url(),
-            "running": stream.is_running,
-            "connected": stats.connected,
-            "fps": round(stats.fps, 1),
-            "frames_received": stats.frames_received,
-            "reconnects": stats.reconnects,
-            "last_error": stats.last_error,
+            "status": "ok" if connected == len(cameras_status) else "degraded",
+            "cameras_total": len(cameras_status),
+            "cameras_connected": connected,
+            "cameras": cameras_status,
         }
 
     return app

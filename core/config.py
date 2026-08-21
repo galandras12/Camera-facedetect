@@ -400,17 +400,6 @@ class AppConfig:
     def enabled_cameras(self) -> list[CameraConfig]:
         return [camera for camera in self.cameras if camera.enabled]
 
-    def primary_camera(self) -> CameraConfig:
-        """A config.yaml első kamerája - a 2. fázis csak ezt használja."""
-        camera = self.cameras[0]
-        if not camera.enabled:
-            raise ConfigError(
-                f"A config.yaml első kamerája ('{camera.name}') ki van kapcsolva. "
-                "Állítsd az 'enabled' értékét true-ra, vagy tedd a listában előre "
-                "azt a kamerát, amelyiket használni szeretnéd."
-            )
-        return camera
-
     def get_camera(self, name: str) -> CameraConfig:
         for camera in self.cameras:
             if camera.name == name:

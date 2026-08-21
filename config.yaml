@@ -18,16 +18,26 @@ app:
 # TAPO kameráknál az RTSP útvonalak: /stream1 (HD), /stream2 (kisebb felbontás).
 # A felhasználó/jelszó a TAPO appban létrehozott "Kamera fiók" adata.
 # ---------------------------------------------------------------------------
+# Minden 'enabled: true' kamera egyszerre indul, és külön csempeként jelenik
+# meg a webes felületen. A 'name' egyben az URL-ben szereplő azonosító is.
 cameras:
-  # A 2. fázisban CSAK a lista első kamerája jelenik meg a weben.
   # TAPO formátum, hitelesítéssel az URL-ben (a titkok a .env fájlból jönnek):
   - name: "bejarat"
-    description: "Bejárati ajtó"
+    description: "Bejárati ajtó - HD"
     enabled: true
     rtsp_url: "rtsp://${CAM_BEJARAT_USER}:${CAM_BEJARAT_PASS}@${CAM_BEJARAT_HOST}:554/stream1"
 
+  # Ha csak egy fizikai kamerád van, a több kamerás nézetet két bejegyzéssel
+  # is kipróbálhatod: ez ugyanaz az eszköz, csak a kisebb felbontású streamje.
+  # (Teljesen ugyanaz az URL is megadható másik névvel.)
+  - name: "bejarat_sd"
+    description: "Bejárati ajtó - kisebb felbontás"
+    enabled: true
+    rtsp_url: "rtsp://${CAM_BEJARAT_USER}:${CAM_BEJARAT_PASS}@${CAM_BEJARAT_HOST}:554/stream2"
+
   # Ugyanez másképp: az URL hitelesítés nélkül, a felhasználó/jelszó külön
   # mezőben - a rendszer ilyenkor maga építi be őket az URL-be.
+  # Kapcsold be (enabled: true), ha van második fizikai kamerád.
   - name: "udvar"
     description: "Hátsó udvar"
     enabled: false
@@ -36,10 +46,10 @@ cameras:
     password: "${CAM_UDVAR_PASS:-}"
 
 # ---------------------------------------------------------------------------
-# Stream olvasás (2. fázis)
+# Stream olvasás
 # ---------------------------------------------------------------------------
 capture:
-  target_fps: 10                  # ennyi képkockát olvasunk ki másodpercenként
+  target_fps: 10                  # kameránként ennyi képkockát olvasunk ki másodpercenként
   rtsp_transport: "tcp"           # tcp (stabilabb) vagy udp
   open_timeout_seconds: 10        # meddig várjunk a stream megnyitására
   read_timeout_seconds: 15        # ennyi képkocka nélküli mp után újracsatlakozás
@@ -47,7 +57,7 @@ capture:
   resize_width: 1280              # feldolgozás előtti átméretezés (üres = eredeti)
 
 # ---------------------------------------------------------------------------
-# Webes felület (2. fázis)
+# Webes felület
 # ---------------------------------------------------------------------------
 web:
   host: "127.0.0.1"               # 0.0.0.0 = a házi hálózat többi gépéről is elérhető

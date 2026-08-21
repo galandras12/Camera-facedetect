@@ -1,11 +1,11 @@
 """Belépési pont.
 
 Betölti a konfigurációt, elindítja a naplózást, majd elindítja a webszervert,
-ami a config.yaml első kamerájának élő képét szolgálja ki.
+ami a config.yaml összes engedélyezett kamerájának élő képét kiszolgálja.
 
-    python main.py                    # webszerver indítása
+    python main.py                    # webszerver indítása minden kamerával
     python main.py --check            # csak a konfiguráció ellenőrzése
-    python main.py --check-camera     # kamerakapcsolat tesztelése, szerver nélkül
+    python main.py --check-cameras    # kamerakapcsolatok tesztelése, szerver nélkül
 """
 
 from __future__ import annotations
@@ -22,7 +22,7 @@ logger = get_logger("main")
 def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
     parser = argparse.ArgumentParser(
         prog="main.py",
-        description="Otthoni kamera-megfigyelő rendszer (2. fázis: egy kamera élő képe weben)",
+        description="Otthoni kamera-megfigyelő rendszer (3. fázis: több kamera élő képe weben)",
     )
     parser.add_argument("--config", default="config.yaml", help="konfigurációs fájl útvonala")
     parser.add_argument("--env", default=".env", help=".env fájl útvonala")
@@ -37,9 +37,11 @@ def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
         "--check", action="store_true", help="csak a konfigurációt tölti be és összegzést ír ki"
     )
     parser.add_argument(
+        "--check-cameras",
         "--check-camera",
+        dest="check_cameras",
         action="store_true",
-        help="megpróbál csatlakozni az első kamerához, és kiírja az eredményt",
+        help="megpróbál csatlakozni minden engedélyezett kamerához, és kiírja az eredményt",
     )
     return parser.parse_args(argv)
 
@@ -72,28 +74,38 @@ def log_startup_summary(config: AppConfig) -> None:
         logger.info("Napló: %s", config.log_file)
 
 
-def check_camera(config: AppConfig) -> int:
-    """Egyszeri kapcsolódási teszt az első kamerához."""
-    from capture import CameraStream
+def check_cameras(config: AppConfig) -> int:
+    """Kapcsolódási teszt minden engedélyezett kamerához, párhuzamosan."""
+    from capture import CameraManager
 
-    camera = config.primary_camera()
-    logger.info("[%s] Kapcsolódási teszt: %s", camera.name, camera.safe_url())
+    cameras = config.enabled_cameras()
+    if not cameras:
+        logger.error("Nincs engedélyezett kamera a konfigurációban.")
+        return 1
 
-    stream = CameraStream(camera, config.capture).start()
-    try:
-        timeout = config.capture.open_timeout_seconds + config.capture.read_timeout_seconds
-        frame = stream.wait_for_frame(timeout=timeout)
-        if frame is None:
-            logger.error(
-                "[%s] SIKERTELEN - %.0f mp alatt nem érkezett képkocka. Utolsó hiba: %s",
-                camera.name, timeout, stream.stats.last_error or "ismeretlen",
+    manager = CameraManager(cameras, config.capture)
+    timeout = config.capture.open_timeout_seconds + config.capture.read_timeout_seconds
+    failures = 0
+
+    with manager:
+        for stream in manager.streams():
+            logger.info("[%s] Kapcsolódási teszt: %s", stream.name, stream.camera.safe_url())
+        for stream in manager.streams():
+            frame = stream.read() or stream.wait_for_frame(timeout=timeout)
+            if frame is None:
+                failures += 1
+                logger.error(
+                    "[%s] SIKERTELEN - nem érkezett képkocka. Utolsó hiba: %s",
+                    stream.name, stream.stats.last_error or "ismeretlen",
+                )
+                continue
+            width, height = frame.size
+            logger.info(
+                "[%s] SIKERES - %dx%d méretű képkocka érkezett.", stream.name, width, height
             )
-            return 1
-        width, height = frame.size
-        logger.info("[%s] SIKERES - %dx%d méretű képkocka érkezett.", camera.name, width, height)
-        return 0
-    finally:
-        stream.stop()
+
+    logger.info("Kamera teszt: %d/%d sikeres.", len(cameras) - failures, len(cameras))
+    return 1 if failures else 0
 
 
 def serve(config: AppConfig, host: str | None, port: int | None) -> int:
@@ -102,14 +114,19 @@ def serve(config: AppConfig, host: str | None, port: int | None) -> int:
 
     from web import create_app
 
-    camera = config.primary_camera()
+    cameras = config.enabled_cameras()
     bind_host = host or config.web.host
     bind_port = port or config.web.port
     display_host = "localhost" if bind_host in ("0.0.0.0", "127.0.0.1") else bind_host
 
-    logger.info("Kamera a webes felületen: '%s'", camera.name)
+    logger.info("Kamerák a webes felületen (%d): %s", len(cameras), ", ".join(c.name for c in cameras))
     logger.info("Nyisd meg a böngészőben: http://%s:%d/", display_host, bind_port)
-    logger.info("Közvetlen MJPEG stream: http://%s:%d/stream/%s", display_host, bind_port, camera.name)
+    for camera in cameras:
+        logger.info(
+            "  MJPEG stream - %s: http://%s:%d/stream/%s",
+            camera.name, display_host, bind_port, camera.name,
+        )
+    logger.info("Leállítás: Ctrl+C (minden kameraszál rendezetten leáll)")
 
     # log_config=None: a saját naplózási beállításunkat használja az uvicorn is.
     uvicorn.run(create_app(config), host=bind_host, port=bind_port, log_config=None)
@@ -144,8 +161,8 @@ def main(argv: list[str] | None = None) -> int:
     try:
         if args.check:
             return 0
-        if args.check_camera:
-            return check_camera(config)
+        if args.check_cameras:
+            return check_cameras(config)
         return serve(config, args.host, args.port)
     except ConfigError as error:
         logger.error("Konfigurációs hiba: %s", error)
