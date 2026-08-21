@@ -9,8 +9,8 @@ Angol változat: [README.md](README.md) ·
 Telepítési útmutató: [INSTRUCTION.hu.md](INSTRUCTION.hu.md) ·
 Változásnapló: [CHANGELOG.hu.md](CHANGELOG.hu.md)
 
-A rendszer 7 fázisban épül fel. **Jelenlegi állapot: az 5. fázis kész —
-több kamera YOLOv8 objektumfelismeréssel és arcfelismeréssel.**
+A rendszer 7 fázisban épül fel. **Jelenlegi állapot: a 6. fázis kész —
+felismerés, arcfelismerés és kereshető eseménynapló.**
 
 ## Mit tud most
 
@@ -68,7 +68,21 @@ több kamera YOLOv8 objektumfelismeréssel és arcfelismeréssel.**
 - A `register_face.py` parancssorból vesz fel valakit, és ellenőrzi, hogy
   tényleg van-e arc a képen
 
-**Webes felület (2–5. fázis)**
+**Eseménynapló (6. fázis)**
+- SQLite + SQLAlchemy: `events` (kamera, idő, objektumtípus, magabiztosság,
+  kép) és `face_events` (személynév vagy `unknown`, hasonlóság, kép)
+- Az adatbázis fájl és a séma induláskor automatikusan létrejön
+- Ritkítás: ugyanaz az objektumtípus - és ugyanaz a személy - kameránként
+  legfeljebb `storage.event_cooldown_seconds` időnként (alapból percenként)
+  kerül be, így a folyamatos jelenlét nem árasztja el a naplót
+- Egy újonnan megjelenő arc akkor is eseményt hoz létre, ha az objektum
+  oldali ritkítás épp aktív - így egy látogató sem marad ki
+- Az esemény-kép a kirajzolt keretekkel mentett képkocka, az
+  `events/<kamera>/<dátum>/<idő>_<típus>.jpg` útvonalon
+- Az `init_db.py` létrehozza, ellenőrzi és migrálja a sémát (új oszlopokat
+  adatvesztés nélkül pótol)
+
+**Webes felület (2–6. fázis)**
 - FastAPI szerver, kameránként MJPEG végponttal: `/stream/{camera_id}`
 - Reszponzív CSS grid: kameránként egy csempe, kameranévvel, leírással és
   élő állapotjelzővel
@@ -82,9 +96,6 @@ több kamera YOLOv8 objektumfelismeréssel és arcfelismeréssel.**
   piros „ismeretlen" felirattal az ismeretlennél
 - Ha egy kamera nem elérhető, a stream nem törik meg: „nincs kép" táblát küld
 
-**Ami még nincs kész:** adatbázis réteg és eseménytárolás. Ezek a modulok
-dokumentált interfész vázlatként léteznek.
-
 ## Gyors indulás
 
 ```bash
@@ -95,6 +106,7 @@ python main.py --check-cameras   # kamerák elérhetőségének ellenőrzése
 python main.py --check-model     # a YOLO modell betöltésének ellenőrzése
 python main.py --check-faces     # az arcmodell és az ismert arcok ellenőrzése
 python register_face.py --name "Anna" anna.jpg   # ismert arc regisztrálása
+python init_db.py --info         # az eseménynapló adatbázisának állapota
 python main.py                   # webszerver indítása
 ```
 
@@ -108,6 +120,10 @@ Ezután nyisd meg: <http://localhost:8000/>. Részletek:
 | `/` | rácsos nézet, kameránként egy élő csempével |
 | `/stream/{camera_id}` | nyers MJPEG stream (a `camera_id` a kamera `name` mezője) |
 | `/health` | minden kamera állapota JSON-ben |
+| `/api/events` | eseménynapló kamera, típus, személy és dátum szerint szűrve, lapozva |
+| `/api/events/{id}` | egy esemény a hozzá tartozó arcokkal |
+| `/api/events/{id}/image` | az eseményhez tartozó kép |
+| `/api/events/summary` | darabszámok kameránként, típusonként, személyenként |
 
 ## Projektstruktúra
 
@@ -116,13 +132,14 @@ capture/     kamerastreamek: CameraStream, CameraManager, FrameStore
 core/        konfiguráció betöltés, naplózás
 web/         FastAPI app, MJPEG streamelés, templates, static
 detection/   YOLOv8 detektor, arcfelismerés, workerek, kirajzolás
-storage/     DB modellek, fájlmentés       (interfész vázlat)
+storage/     SQLAlchemy modellek, eseménynapló, fájlmentés
 faces/       mentett arcok (known/unknown)
 events/      mentett esemény-képek
 tests/       automata tesztek
 config.yaml  konfiguráció
 main.py      belépési pont
 register_face.py  parancssori eszköz az ismert arcokhoz
+init_db.py   adatbázis létrehozása és migrálása
 ```
 
 ## Tervezési döntések
@@ -171,7 +188,7 @@ fontossági sorrendben:
 python -m pytest tests -q
 ```
 
-222 teszt, valódi kamera és modell letöltése nélkül: a tesztek generált
+282 teszt, valódi kamera és modell letöltése nélkül: a tesztek generált
 videófájlt használnak kameraforrásként, valamint hamis YOLO és arcmodellt, a
 HTTP végpontokat pedig igazi uvicorn szerveren keresztül próbálják ki. Ha a
 `yolov8n.pt` vagy az InsightFace modellcsomag elérhető helyben, külön
@@ -186,5 +203,5 @@ tesztkészletek a valódi modelleket is lefuttatják mintaképeken.
 | 3 | Több kamera párhuzamosan, rácsos nézet, rendezett leállás | ✅ kész |
 | 4 | YOLOv8 objektum-, állat- és személyfelismerés | ✅ kész |
 | 5 | Arcfelismerés és arcmentés (known / unknown) | ✅ kész |
-| 6 | SQLite + SQLAlchemy, esemény- és fájlmentés | tervezett |
+| 6 | SQLite + SQLAlchemy, esemény- és fájlmentés | ✅ kész |
 | 7 | Finomhangolás, értesítések, üzemeltetés | tervezett |

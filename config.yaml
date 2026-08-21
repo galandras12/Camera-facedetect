@@ -126,10 +126,14 @@ faces:
   cache_file: "faces/known/.embeddings.pkl"
 
 # ---------------------------------------------------------------------------
-# Mentési útvonalak és adatbázis (relatív útvonal = a config.yaml mappájához képest)
+# Adatbázis, eseménynapló és mentési útvonalak
+# (relatív útvonal = a config.yaml mappájához képest)
 # ---------------------------------------------------------------------------
 storage:
   database_url: "sqlite:///data/surveillance.db"
+  save_events: true                 # eseménynapló írása az adatbázisba
+  save_event_images: true           # esemény-kép mentése a lemezre
+  event_cooldown_seconds: 60        # ugyanaz a típus / személy ennyi mp-enként egyszer
   events_dir: "events"              # esemény-képek
   faces_dir: "faces"                # arcok gyökérmappája
   known_faces_dir: "faces/known"    # azonosított személyek arcai

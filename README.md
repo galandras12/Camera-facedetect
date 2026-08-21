@@ -9,8 +9,8 @@ Hungarian version: [README.hu.md](README.hu.md) ·
 Setup guide: [INSTRUCTION.md](INSTRUCTION.md) ·
 Change history: [CHANGELOG.md](CHANGELOG.md)
 
-The system is built in 7 phases. **Current state: phase 5 complete —
-multiple cameras with YOLOv8 detection and face recognition.**
+The system is built in 7 phases. **Current state: phase 6 complete —
+detection, face recognition and a searchable event log.**
 
 ## What works today
 
@@ -68,7 +68,21 @@ multiple cameras with YOLOv8 detection and face recognition.**
 - `register_face.py` adds someone from the command line, verifying that the
   photo really contains a face
 
-**Web interface (phases 2–5)**
+**Event log (phase 6)**
+- SQLite + SQLAlchemy: `events` (camera, time, object type, confidence, image)
+  and `face_events` (person name or `unknown`, similarity, image)
+- The database file and schema are created automatically at startup
+- Debounce: the same object type — and the same person — is written at most
+  once per `storage.event_cooldown_seconds` (default: a minute) per camera, so
+  a continuous presence does not flood the log
+- A newly appearing face still creates an event even while the object cooldown
+  is active, so a visitor is never missed
+- The event image is the annotated frame, stored under
+  `events/<camera>/<date>/<time>_<type>.jpg`
+- `init_db.py` creates, inspects and migrates the schema (adding new columns
+  without data loss)
+
+**Web interface (phases 2–6)**
 - FastAPI server with an MJPEG endpoint per camera: `/stream/{camera_id}`
 - Responsive CSS grid: one tile per camera, labelled with the camera name,
   description and a live status badge
@@ -82,9 +96,6 @@ multiple cameras with YOLOv8 detection and face recognition.**
 - When a camera is unavailable the stream keeps running and shows a
   "no signal" placeholder instead of breaking the page
 
-**Not implemented yet:** the database layer and event storage. Those modules
-exist as documented interface stubs.
-
 ## Quick start
 
 ```bash
@@ -95,6 +106,7 @@ python main.py --check-cameras   # verify the cameras are reachable
 python main.py --check-model     # verify the YOLO model loads
 python main.py --check-faces     # verify the face model and known people
 python register_face.py --name "Anna" anna.jpg   # register a known face
+python init_db.py --info         # inspect the event database
 python main.py                   # start the web server
 ```
 
@@ -108,6 +120,10 @@ Then open <http://localhost:8000/>. Full details in
 | `/` | grid view with one live tile per camera |
 | `/stream/{camera_id}` | raw MJPEG stream (`camera_id` is the camera's `name`) |
 | `/health` | JSON status of every camera |
+| `/api/events` | event log, filtered by camera, type, person and date, paginated |
+| `/api/events/{id}` | one event with its faces |
+| `/api/events/{id}/image` | the image belonging to an event |
+| `/api/events/summary` | counts per camera, type and person |
 
 ## Project layout
 
@@ -116,13 +132,14 @@ capture/     camera streams: CameraStream, CameraManager, FrameStore
 core/        configuration loading, logging
 web/         FastAPI app, MJPEG streaming, templates, static files
 detection/   YOLOv8 detector, face recognition, workers, drawing
-storage/     DB models, file storage        (interface stub)
+storage/     SQLAlchemy models, event log, file storage
 faces/       saved faces (known/unknown)
 events/      saved event images
 tests/       automated tests
 config.yaml  configuration
 main.py      entry point
 register_face.py  CLI for managing known faces
+init_db.py   database creation and migration
 ```
 
 ## Design notes
@@ -169,7 +186,7 @@ in order of weight:
 python -m pytest tests -q
 ```
 
-222 tests, no camera hardware and no model download required: the suite
+282 tests, no camera hardware and no model download required: the suite
 generates a video file as a camera source and uses fake YOLO and face models,
 and exercises the HTTP endpoints against a real uvicorn server. If `yolov8n.pt`
 or the InsightFace model pack is present locally, extra suites run the real
@@ -184,5 +201,5 @@ models on sample photos.
 | 3 | Multiple cameras in parallel, grid view, graceful shutdown | ✅ done |
 | 4 | YOLOv8 object, animal and person detection | ✅ done |
 | 5 | Face recognition and face capture (known / unknown) | ✅ done |
-| 6 | SQLite + SQLAlchemy, event and file storage | planned |
+| 6 | SQLite + SQLAlchemy, event and file storage | ✅ done |
 | 7 | Tuning, notifications, operations | planned |

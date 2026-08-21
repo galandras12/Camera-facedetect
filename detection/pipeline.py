@@ -9,7 +9,7 @@ from __future__ import annotations
 
 import logging
 import time
-from typing import Callable, Iterable
+from typing import Callable, Iterable, TYPE_CHECKING
 
 from capture.frame_store import FrameStore
 from core.config import AppConfig, DetectionConfig, FaceConfig, StorageConfig
@@ -17,6 +17,9 @@ from detection.face_db import KnownFaceDatabase
 from detection.face_recognizer import FaceRecognizer, FaceSaveTracker
 from detection.object_detector import ObjectDetector
 from detection.worker import DetectionResult, DetectionResultStore, DetectionStats, DetectionWorker
+
+if TYPE_CHECKING:  # csak típusjelöléshez
+    from storage.event_log import EventLogger
 
 logger = logging.getLogger(__name__)
 
@@ -41,8 +44,13 @@ class DetectionPipeline:
         faces: FaceConfig | None = None,
         storage: StorageConfig | None = None,
         recognizer_factory: "RecognizerFactory | None" = None,
+        event_logger: "EventLogger | None" = None,
+        annotate=None,
     ) -> None:
-        """:param faces: arcfelismerés beállításai; ``None`` = nincs arcfelismerés."""
+        """:param faces: arcfelismerés beállításai; ``None`` = nincs arcfelismerés.
+        :param event_logger: eseménynapló; ``None`` = nincs adatbázis írás.
+        :param annotate: kirajzolás az esemény-képekhez.
+        """
         self.config = config
         self.faces_config = faces
         self.frames = frames
@@ -63,6 +71,8 @@ class DetectionPipeline:
                 config=config,
                 results=self.results,
                 face_recognizer=make_recognizer() if make_recognizer else None,
+                event_logger=event_logger,
+                annotate=annotate,
             )
 
     @classmethod
@@ -73,6 +83,8 @@ class DetectionPipeline:
         frames: FrameStore,
         detector_factory: DetectorFactory = default_detector_factory,
         recognizer_factory: "RecognizerFactory | None" = None,
+        event_logger: "EventLogger | None" = None,
+        annotate=None,
     ) -> "DetectionPipeline":
         """A teljes konfigurációból építi fel a pipeline-t."""
         return cls(
@@ -83,6 +95,8 @@ class DetectionPipeline:
             faces=config.faces,
             storage=config.storage,
             recognizer_factory=recognizer_factory,
+            event_logger=event_logger,
+            annotate=annotate,
         )
 
     @staticmethod

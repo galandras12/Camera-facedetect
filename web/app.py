@@ -5,6 +5,8 @@ Végpontok:
 - ``GET /``                      áttekintő oldal, kameránként egy csempével
 - ``GET /stream/{camera_id}``    MJPEG élőkép (``multipart/x-mixed-replace``)
 - ``GET /health``                minden kamera és a detektálás állapota JSON-ben
+- ``GET /api/events``            eseménynapló szűréssel és lapozással
+- ``GET /api/events/{id}``       egy esemény részletei a képével
 
 A kamerák és a detektáló szálak a szerver indulásakor egyszerre indulnak, és
 a szerver leállásakor (Ctrl+C) rendezetten leállnak.
@@ -26,6 +28,8 @@ from capture import CameraManager
 from core.config import AppConfig, ConfigError
 from detection import DetectionPipeline, draw_overlay
 from detection.pipeline import DetectorFactory, default_detector_factory
+from storage import Database, EventLogger, FileStore
+from web.api import create_router
 from web.streaming import MEDIA_TYPE, mjpeg_frames
 
 logger = logging.getLogger(__name__)
@@ -54,11 +58,24 @@ def create_app(
             "Állítsd legalább az egyik kamera 'enabled' értékét true-ra."
         )
     templates = Jinja2Templates(directory=str(TEMPLATES_DIR))
+    database = Database(config.storage)
+
+    def annotate_for_event(image, detections, faces):
+        """Az esemény-képre ugyanazok a keretek kerülnek, mint az élő képre."""
+        return draw_overlay(image, detections, faces, config.detection, config.faces)
 
     @asynccontextmanager
     async def lifespan(app: FastAPI) -> AsyncIterator[None]:
         """A kamerák és a detektáló szálak indítása, majd rendezett leállítása."""
         manager = CameraManager(cameras, config.capture)
+        event_logger = None
+        if config.storage.save_events:
+            # Az adatbázis fájl és a séma induláskor létrejön, ha még nincs.
+            database.connect().create_schema()
+            event_logger = EventLogger(
+                database, config.storage, FileStore(config.storage, config.web.jpeg_quality)
+            )
+
         # A pipeline a kamerák FrameStore-jára iratkozik fel, kameránként
         # külön sorral - így a modell futása nem lassítja a stream olvasását.
         pipeline = DetectionPipeline.from_app_config(
@@ -67,9 +84,12 @@ def create_app(
             manager.store,
             detector_factory=detector_factory or default_detector_factory,
             recognizer_factory=recognizer_factory,
+            event_logger=event_logger,
+            annotate=annotate_for_event,
         )
         app.state.manager = manager
         app.state.pipeline = pipeline
+        app.state.event_logger = event_logger
 
         manager.start_all()
         pipeline.start_all()
@@ -83,9 +103,13 @@ def create_app(
             logger.info("Leállítás: detektáló és kameraszálak zárása...")
             pipeline.stop_all()
             manager.stop_all()
+            database.dispose()
 
     app = FastAPI(title=config.name, version="0.3.0", lifespan=lifespan)
     app.state.config = config
+
+    app.state.database = database
+    app.include_router(create_router(database, config.storage))
 
     if STATIC_DIR.is_dir():
         app.mount("/static", StaticFiles(directory=str(STATIC_DIR)), name="static")
@@ -193,6 +217,7 @@ def create_app(
                 pipeline is not None and pipeline.enabled and config.faces.enabled
             ),
             "known_people": _known_people(pipeline),
+            "events": _event_log_status(request),
             "cameras": cameras_status,
         }
 
@@ -253,3 +278,20 @@ def _known_people(pipeline: "DetectionPipeline | None") -> list[str]:
         if recognizer is not None and recognizer.is_loaded:
             return recognizer.known_names
     return []
+
+
+def _event_log_status(request: Request) -> dict:
+    """Az eseménynapló állapota a /health válaszhoz."""
+    logger_instance: EventLogger | None = getattr(request.app.state, "event_logger", None)
+    if logger_instance is None:
+        return {"enabled": False}
+    stats = logger_instance.stats
+    return {
+        "enabled": True,
+        "written": stats.events_written,
+        "faces_written": stats.faces_written,
+        "skipped": stats.events_skipped,
+        "errors": stats.errors,
+        "last_error": stats.last_error,
+        "cooldown_seconds": logger_instance.config.event_cooldown_seconds,
+    }

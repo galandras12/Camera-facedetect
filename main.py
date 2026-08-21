@@ -24,7 +24,7 @@ logger = get_logger("main")
 def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
     parser = argparse.ArgumentParser(
         prog="main.py",
-        description="Otthoni kamera-megfigyelő rendszer (5. fázis: felismerés + arcfelismerés)",
+        description="Otthoni kamera-megfigyelő rendszer (6. fázis: eseménynapló adatbázissal)",
     )
     parser.add_argument("--config", default="config.yaml", help="konfigurációs fájl útvonala")
     parser.add_argument("--env", default=".env", help=".env fájl útvonala")
@@ -119,6 +119,19 @@ def log_startup_summary(config: AppConfig) -> None:
         )
     else:
         logger.info("Arcfelismerés: kikapcsolva (faces.enabled: false)")
+
+    storage = config.storage
+    if storage.save_events:
+        from storage.database import sqlite_path
+
+        logger.info(
+            "Eseménynapló: %s | ritkítás: %.0f mp | esemény-képek: %s",
+            sqlite_path(storage.database_url) or storage.database_url,
+            storage.event_cooldown_seconds,
+            "igen" if storage.save_event_images else "nem",
+        )
+    else:
+        logger.info("Eseménynapló: kikapcsolva (storage.save_events: false)")
 
     if config.log_file:
         logger.info("Napló: %s", config.log_file)
@@ -241,6 +254,10 @@ def serve(config: AppConfig, host: str | None, port: int | None) -> int:
     if config.faces.enabled:
         logger.info(
             "Arcfelismerés: %s modellel, a person találatok kivágásain", config.faces.model_pack
+        )
+    if config.storage.save_events:
+        logger.info(
+            "Eseménynapló: http://%s:%d/api/events", display_host, bind_port
         )
     logger.info("Leállítás: Ctrl+C (minden kamera- és detektáló szál rendezetten leáll)")
 

@@ -3,9 +3,65 @@
 Hungarian version: [CHANGELOG.hu.md](CHANGELOG.hu.md)
 
 All notable changes to this project, grouped by development phase. The
-project is built in 7 phases; phases 1–5 are complete.
+project is built in 7 phases; phases 1–6 are complete.
 
 ## [Initial phases]
+
+### Phase 6 — Database and event log
+
+**Data model**
+- Added SQLAlchemy models: `Event` (id, camera_id, timestamp, object_type,
+  confidence, image_path) and `FaceEvent` (id, event_id FK, person_name or
+  `unknown`, similarity, image_path), with a cascade delete and indexes on the
+  columns the queries actually filter by
+- Added a `schema_version` table so `init_db.py` can compare the database with
+  the code
+
+**Database layer**
+- Added `Database`: engine, session factory and a transactional `session()`
+  context manager that commits on success and rolls back on failure
+- The SQLite file and its folder are created automatically at startup
+- WAL journal mode is enabled so the detection threads can write while the web
+  endpoints read
+- Fixed the SQLite URL parsing: `sqlite:///relative.db` and
+  `sqlite:////absolute.db` differ by exactly one slash, and a relative path now
+  resolves against the config file's folder like every other storage path
+
+**Event log with debounce**
+- Added `EventLogger`: writes detections to the database, rate-limited per
+  camera and object type by `storage.event_cooldown_seconds` (default 60 s), so
+  a continuous presence produces one row per minute instead of hundreds
+- Faces are rate-limited separately, per person: a newly appearing face creates
+  an event even while the object cooldown is active
+- One event image per round: the annotated frame is saved to
+  `events/<camera>/<date>/<time>_<type>.jpg` and the events of that round point
+  to it; the drawing callback only runs when something is actually saved
+- Face rows reuse the image the recogniser already saved, when there is one
+- A database error is counted and logged, and never stops detection
+
+**API**
+- `GET /api/events` — filter by camera, object type, person and date range,
+  with pagination (`page`, `per_page`, max 200), newest first
+- `GET /api/events/{id}` — one event with its face rows
+- `GET /api/events/{id}/image` and `GET /api/faces/{id}/image` — the images,
+  served only from inside the configured storage folders
+- `GET /api/events/summary` — counts per camera, type and person
+- `/health` reports the event log state (rows written, skipped, errors)
+
+**Tools**
+- Added `init_db.py`: `--info` shows the schema state, `--migrate` adds columns
+  introduced by a newer version without data loss, `--reset --yes` rebuilds
+  from scratch (and refuses to run without the explicit confirmation)
+
+**Configuration**
+- New `storage` keys: `save_events`, `save_event_images`,
+  `event_cooldown_seconds`
+
+**Tests**
+- 282 tests in total; new suites for the database layer, the event log
+  (debounce, per-camera and per-person independence, image handling), the API
+  (filters, pagination, image serving, path traversal) and `init_db.py`
+- Removed the stub test suite: every layer is now implemented
 
 ### Phase 5 — Face recognition and face capture
 
@@ -236,5 +292,4 @@ project is built in 7 phases; phases 1–5 are complete.
 
 ## [Planned]
 
-- Phase 6 — SQLite + SQLAlchemy, event and file storage
 - Phase 7 — Tuning, notifications, operations

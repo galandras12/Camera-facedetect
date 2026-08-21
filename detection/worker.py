@@ -28,12 +28,16 @@ import queue
 import threading
 import time
 from dataclasses import dataclass, field, replace
+from typing import Any, Callable, TYPE_CHECKING
 
 from capture.camera import Frame
 from core.config import DetectionConfig
 from detection.face_embedder import FaceModelError
 from detection.face_recognizer import FaceMatch, FaceRecognizer
 from detection.object_detector import Detection, DetectorError, ObjectDetector
+
+if TYPE_CHECKING:  # csak típusjelöléshez, hogy ne legyen körkörös import
+    from storage.event_log import EventLogger
 
 logger = logging.getLogger(__name__)
 
@@ -136,13 +140,21 @@ class DetectionWorker:
         config: DetectionConfig,
         results: DetectionResultStore | None = None,
         face_recognizer: FaceRecognizer | None = None,
+        event_logger: "EventLogger | None" = None,
+        annotate: "Callable[[Any, list, list], Any] | None" = None,
     ) -> None:
+        """:param event_logger: eseménynapló; ``None`` = nem naplózunk adatbázisba.
+        :param annotate: ``(kép, detekciók, arcok) -> kép`` az esemény-képhez;
+            csak akkor fut le, ha tényleg mentünk.
+        """
         self.camera_name = camera_name
         self.frames = frames
         self.detector = detector
         self.config = config
         self.results = results if results is not None else DetectionResultStore()
         self.face_recognizer = face_recognizer
+        self.event_logger = event_logger
+        self.annotate = annotate
 
         self._thread: threading.Thread | None = None
         self._stop_event = threading.Event()
@@ -269,6 +281,7 @@ class DetectionWorker:
             return
 
         faces = self._recognize_faces(frame, detections)
+        self._log_events(frame, detections, faces)
         duration_ms = (time.perf_counter() - started) * 1000
         self.results.publish(
             DetectionResult(
@@ -325,3 +338,27 @@ class DetectionWorker:
                     self.camera_name, face.person_name, face.percent,
                 )
         return faces
+
+    def _log_events(
+        self, frame: Frame, detections: list[Detection], faces: list[FaceMatch]
+    ) -> None:
+        """Az eseménynapló írása - a ritkítást maga a napló végzi."""
+        if self.event_logger is None or (not detections and not faces):
+            return
+        annotate = None
+        if self.annotate is not None:
+            # A napló csak akkor hívja meg, ha tényleg ment - így a keretek
+            # kirajzolása nem terheli a ritkítás miatt kihagyott köröket.
+            def annotate(image, _draw=self.annotate, _d=detections, _f=faces):
+                return _draw(image, _d, _f)
+
+        try:
+            self.event_logger.record(
+                self.camera_name,
+                detections,
+                faces,
+                image=frame.image,
+                annotate=annotate,
+            )
+        except Exception as error:  # az adatbázis hibája ne állítsa le a felismerést
+            logger.error("[%s] Eseménynapló hiba: %s", self.camera_name, error)

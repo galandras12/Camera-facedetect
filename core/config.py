@@ -114,6 +114,21 @@ def _confidence(data: dict[str, Any], key: str, default: float, where: str) -> f
     return value
 
 
+def _resolve_sqlite_url(url: str, base_dir: Path) -> str:
+    """A relatív SQLite útvonalat a config.yaml mappájához igazítja.
+
+    Enélkül az adatbázis oda kerülne, ahonnan éppen indítjuk a programot -
+    a többi mentési útvonal viszont a config mappájához képest oldódik fel.
+    """
+    prefix = "sqlite:///"
+    if not url.startswith(prefix):
+        return url
+    raw = url[len(prefix) :]
+    if not raw or raw == ":memory:" or raw.startswith("/"):
+        return url
+    return f"{prefix}{(base_dir / raw).as_posix()}"
+
+
 def _resolve_path(value: Any, base_dir: Path) -> Path:
     path = Path(str(value)).expanduser()
     return path if path.is_absolute() else base_dir / path
@@ -563,9 +578,13 @@ class StorageConfig:
     faces_dir: Path = Path("faces")
     known_faces_dir: Path = Path("faces/known")
     unknown_faces_dir: Path = Path("faces/unknown")
+    save_events: bool = True
+    save_event_images: bool = True
+    event_cooldown_seconds: float = 60.0
 
     _ALLOWED_KEYS = {
         "database_url", "events_dir", "faces_dir", "known_faces_dir", "unknown_faces_dir",
+        "save_events", "save_event_images", "event_cooldown_seconds",
     }
 
     @property
@@ -582,13 +601,23 @@ class StorageConfig:
         _reject_unknown(data, cls._ALLOWED_KEYS, "storage")
         defaults = cls()
         faces_dir = _resolve_path(data.get("faces_dir", defaults.faces_dir), base_dir)
+        database_url = str(data.get("database_url", defaults.database_url)).strip()
+        if not database_url:
+            raise ConfigError("storage.database_url nem lehet üres (pl. 'sqlite:///data/app.db').")
+        database_url = _resolve_sqlite_url(database_url, base_dir)
+
         return cls(
-            database_url=str(data.get("database_url", defaults.database_url)),
+            database_url=database_url,
             events_dir=_resolve_path(data.get("events_dir", defaults.events_dir), base_dir),
             faces_dir=faces_dir,
             known_faces_dir=_resolve_path(data.get("known_faces_dir", faces_dir / "known"), base_dir),
             unknown_faces_dir=_resolve_path(
                 data.get("unknown_faces_dir", faces_dir / "unknown"), base_dir
+            ),
+            save_events=bool(data.get("save_events", defaults.save_events)),
+            save_event_images=bool(data.get("save_event_images", defaults.save_event_images)),
+            event_cooldown_seconds=_positive_number(
+                data, "event_cooldown_seconds", defaults.event_cooldown_seconds, "storage"
             ),
         )
 

@@ -1,13 +1,30 @@
 """Adattárolási réteg.
 
-Tervezett felelősség: SQLite + SQLAlchemy adatmodellek (kamerák, események,
-személyek, arcok) és a képfájlok mentése a lemezre.
-
-Állapot: interfész vázlat, megvalósítás nélkül (4. fázis).
+Felelősség: SQLite + SQLAlchemy adatmodellek (események, arcok), az
+eseménynapló írása debounce logikával, és a képfájlok mentése a lemezre.
 """
 
-from storage.database import Database
+from storage.database import Database, DatabaseError
+from storage.event_log import EventLogger
 from storage.file_store import FileStore
-from storage.models import Event, FaceRecord, Person
+from storage.models import (
+    SCHEMA_VERSION,
+    UNKNOWN_PERSON,
+    Base,
+    Event,
+    FaceEvent,
+    SchemaVersion,
+)
 
-__all__ = ["Database", "Event", "FaceRecord", "FileStore", "Person"]
+__all__ = [
+    "SCHEMA_VERSION",
+    "UNKNOWN_PERSON",
+    "Base",
+    "Database",
+    "DatabaseError",
+    "Event",
+    "EventLogger",
+    "FaceEvent",
+    "FileStore",
+    "SchemaVersion",
+]

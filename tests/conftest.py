@@ -84,10 +84,12 @@ def app_config(video_cameras, capture_config, tmp_path) -> AppConfig:
         # külön, saját konfigurációval kapcsoljuk be.
         faces=FaceConfig(enabled=False, cache_file=tmp_path / "faces.pkl"),
         storage=StorageConfig(
+            database_url=f"sqlite:///{tmp_path / 'teszt.db'}",
             events_dir=tmp_path / "events",
             faces_dir=tmp_path / "faces",
             known_faces_dir=tmp_path / "faces" / "known",
             unknown_faces_dir=tmp_path / "faces" / "unknown",
+            event_cooldown_seconds=60,
         ),
         cameras=video_cameras,
     )
@@ -214,3 +216,31 @@ class FakeFaceApp:
     def get(self, image):
         self.calls += 1
         return list(self.faces)
+
+
+@pytest.fixture
+def storage_config(tmp_path) -> StorageConfig:
+    """Adatbázis és mentési útvonalak ideiglenes mappában."""
+    config = StorageConfig(
+        database_url=f"sqlite:///{tmp_path / 'teszt.db'}",
+        events_dir=tmp_path / "events",
+        faces_dir=tmp_path / "faces",
+        known_faces_dir=tmp_path / "faces" / "known",
+        unknown_faces_dir=tmp_path / "faces" / "unknown",
+        event_cooldown_seconds=60,
+    )
+    config.ensure_directories()
+    return config
+
+
+@pytest.fixture
+def database(storage_config):
+    """Csatlakoztatott, üres adatbázis a tesztekhez."""
+    from storage.database import Database
+
+    db = Database(storage_config).connect()
+    db.create_schema()
+    try:
+        yield db
+    finally:
+        db.dispose()

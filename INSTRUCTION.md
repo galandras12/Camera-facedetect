@@ -193,7 +193,41 @@ Snapshots taken during operation are stored in `faces/known/<Name>/seen/` and
 are deliberately *not* used as references, so a bad frame can never spoil
 recognition.
 
-## 8. Verify the setup
+## 8. The event log
+
+Everything the system detects is written to an SQLite database
+(`data/surveillance.db` by default). The database and its tables are created
+automatically at startup — you do not have to prepare anything.
+
+```yaml
+storage:
+  database_url: "sqlite:///data/surveillance.db"
+  save_events: true
+  save_event_images: true
+  event_cooldown_seconds: 60   # same type / person at most once a minute per camera
+  events_dir: "events"
+```
+
+**Why the cooldown?** Someone standing in front of the camera produces a
+detection on every frame. Without debouncing that would be hundreds of rows per
+minute for one visitor. With the default one-minute cooldown you get one row
+per object type per camera — and a newly appearing face still creates an event
+immediately, so nobody is missed.
+
+Managing the database:
+
+```bash
+python init_db.py            # create the missing tables
+python init_db.py --info     # schema state (version, tables, columns)
+python init_db.py --migrate  # add columns introduced by a newer version
+python init_db.py --reset --yes   # delete everything and start over
+```
+
+`--migrate` adds new columns to existing tables without losing data. SQLite
+cannot drop or retype columns; if that is ever needed, `--info` tells you what
+differs and `--reset` rebuilds from scratch.
+
+## 9. Verify the setup
 
 Check the configuration without touching the cameras:
 
@@ -242,7 +276,7 @@ Kamera teszt: 2/2 sikeres.
 
 The exit code is `0` when every camera answers, `1` if any of them fails.
 
-## 9. Start the server
+## 10. Start the server
 
 ```bash
 python main.py
@@ -288,7 +322,7 @@ Alternatively set `web.host: "0.0.0.0"` in `config.yaml` permanently.
 | `--check-model` | load the YOLO model, list the watched classes, then exit |
 | `--check-faces` | load the face model and the known faces, then exit |
 
-## 10. Running the tests
+## 11. Running the tests
 
 ```bash
 python -m pytest tests -q
@@ -317,6 +351,26 @@ an extra suite runs the real model on a sample photo.
 | Two different people are mixed up | raise `faces.match_threshold` (e.g. 0.50) and make sure each reference folder holds only that person |
 | No faces are found at all | the face may be too small: lower `faces.min_face_size`, raise `faces.det_size`, or move the camera closer |
 | `faces/unknown/` fills up quickly | raise `faces.unknown_save_interval_seconds`, or register the recurring visitors |
+| Too many event rows | raise `storage.event_cooldown_seconds` |
+| No events at all | is `storage.save_events` true? does `/health` show `events.written` growing? is anything being detected at all? |
+| `unable to open database file` | the folder of `storage.database_url` is not writable |
+| The schema is out of date after an update | `python init_db.py --migrate` |
+
+### Querying the event log
+
+```bash
+curl -s localhost:8000/api/events | python3 -m json.tool | head -40
+curl -s "localhost:8000/api/events?camera=bejarat&type=person" | python3 -m json.tool
+curl -s "localhost:8000/api/events?from=2026-08-21&to=2026-08-21&per_page=50" | python3 -m json.tool
+curl -s "localhost:8000/api/events?person=Anna" | python3 -m json.tool
+curl -s localhost:8000/api/events/summary | python3 -m json.tool
+curl -s localhost:8000/api/events/12 | python3 -m json.tool     # one event with its faces
+curl -s localhost:8000/api/events/12/image -o esemeny.jpg       # the event image
+```
+
+Parameters of `/api/events`: `camera`, `type`, `person`, `from`, `to`
+(`YYYY-MM-DD` or an ISO timestamp), `page` (from 1) and `per_page` (max 200).
+The response contains `items`, `total`, `page`, `per_page` and `pages`.
 
 ### Checking the saved files and recognition accuracy
 

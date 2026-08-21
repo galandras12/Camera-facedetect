@@ -3,9 +3,68 @@
 Angol változat: [CHANGELOG.md](CHANGELOG.md)
 
 A projekt minden lényeges változása, fejlesztési fázisok szerint csoportosítva.
-A rendszer 7 fázisban épül fel; az 1–5. fázis elkészült.
+A rendszer 7 fázisban épül fel; az 1–6. fázis elkészült.
 
 ## [Kezdeti fázisok]
+
+### 6. fázis — Adatbázis és eseménynapló
+
+**Adatmodell**
+- Új SQLAlchemy modellek: `Event` (id, camera_id, timestamp, object_type,
+  confidence, image_path) és `FaceEvent` (id, event_id FK, person_name vagy
+  `unknown`, similarity, image_path), kaszkádolt törléssel és indexekkel azokon
+  az oszlopokon, amikre a lekérdezések ténylegesen szűrnek
+- Új `schema_version` tábla, hogy az `init_db.py` össze tudja hasonlítani az
+  adatbázist a kóddal
+
+**Adatbázis réteg**
+- Új `Database`: engine, session factory és tranzakciós `session()` context
+  manager, ami sikeres blokk végén commitol, hibánál visszagörget
+- Az SQLite fájl és a mappája induláskor automatikusan létrejön
+- WAL naplózás bekapcsolva, hogy a detektáló szálak írhassanak, miközben a
+  webes végpontok olvasnak
+- Javítva az SQLite URL feldolgozása: a `sqlite:///relativ.db` és a
+  `sqlite:////abszolut.db` pontosan egy perjelben tér el, a relatív útvonal
+  pedig mostantól a config fájl mappájához oldódik fel, mint a többi útvonal
+
+**Eseménynapló ritkítással**
+- Új `EventLogger`: az adatbázisba írja a detekciókat, kameránként és
+  objektumtípusonként a `storage.event_cooldown_seconds` (alapból 60 mp)
+  szerint ritkítva - így a folyamatos jelenlétből percenként egy sor lesz,
+  nem több száz
+- Az arcok külön, személynevenként ritkítva: egy újonnan megjelenő arc akkor is
+  eseményt hoz létre, ha az objektum oldali ritkítás épp aktív
+- Körönként egy esemény-kép: a kirajzolt keretekkel mentett képkocka az
+  `events/<kamera>/<dátum>/<idő>_<típus>.jpg` útvonalra kerül, és a kör
+  eseményei erre hivatkoznak; a kirajzolás csak akkor fut le, ha tényleg mentünk
+- Az arc sorok azt a képet használják, amit az arcfelismerő már elmentett
+- Az adatbázis hibája számlálódik és naplózódik, de soha nem állítja le a
+  felismerést
+
+**API**
+- `GET /api/events` — szűrés kamera, objektumtípus, személy és dátum szerint,
+  lapozással (`page`, `per_page`, max 200), a legfrissebbel az elején
+- `GET /api/events/{id}` — egy esemény a hozzá tartozó arcokkal
+- `GET /api/events/{id}/image` és `GET /api/faces/{id}/image` — a képek, csak a
+  konfigurált mentési mappákon belülről kiszolgálva
+- `GET /api/events/summary` — darabszámok kameránként, típusonként, személyenként
+- A `/health` jelenti az eseménynapló állapotát (megírt, kihagyott, hibás sorok)
+
+**Eszközök**
+- Új `init_db.py`: az `--info` a séma állapotát írja ki, a `--migrate` az újabb
+  verzió által bevezetett oszlopokat pótolja adatvesztés nélkül, a
+  `--reset --yes` pedig nulláról építi újra (megerősítés nélkül nem fut le)
+
+**Konfiguráció**
+- Új `storage` kulcsok: `save_events`, `save_event_images`,
+  `event_cooldown_seconds`
+
+**Tesztek**
+- Összesen 282 teszt; új tesztkészletek az adatbázis réteghez, az
+  eseménynaplóhoz (ritkítás, kamerák és személyek függetlensége, képkezelés),
+  az API-hoz (szűrők, lapozás, képkiszolgálás, útvonal kitörés) és az
+  `init_db.py`-hoz
+- A stub tesztkészlet törölve: minden réteg meg van valósítva
 
 ### 5. fázis — Arcfelismerés és arcmentés
 
@@ -247,5 +306,4 @@ A rendszer 7 fázisban épül fel; az 1–5. fázis elkészült.
 
 ## [Tervezett]
 
-- 6. fázis — SQLite + SQLAlchemy, esemény- és fájlmentés
 - 7. fázis — Finomhangolás, értesítések, üzemeltetés

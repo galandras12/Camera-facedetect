@@ -195,7 +195,42 @@ A futás közben készült pillanatképek a `faces/known/<Név>/seen/` mappába
 kerülnek, és szándékosan *nem* számítanak referenciának — így egy rosszul
 sikerült képkocka soha nem rontja el a felismerést.
 
-## 8. A beállítás ellenőrzése
+## 8. Az eseménynapló
+
+Amit a rendszer észlel, az egy SQLite adatbázisba kerül (alapból
+`data/surveillance.db`). Az adatbázis és a táblái induláskor automatikusan
+létrejönnek — nem kell semmit előkészítened.
+
+```yaml
+storage:
+  database_url: "sqlite:///data/surveillance.db"
+  save_events: true
+  save_event_images: true
+  event_cooldown_seconds: 60   # ugyanaz a típus / személy kameránként percenként egyszer
+  events_dir: "events"
+```
+
+**Miért kell a ritkítás?** Aki a kamera előtt áll, az minden képkockán
+detekciót ad. Ritkítás nélkül ez percenként több száz sor lenne egyetlen
+látogatóról. Az alapértelmezett egyperces ablakkal kameránként és típusonként
+egy sor keletkezik — egy újonnan megjelenő arc viszont azonnal eseményt hoz
+létre, tehát senki nem marad ki.
+
+Az adatbázis kezelése:
+
+```bash
+python init_db.py            # a hiányzó táblák létrehozása
+python init_db.py --info     # a séma állapota (verzió, táblák, oszlopok)
+python init_db.py --migrate  # újabb verzió által bevezetett oszlopok pótlása
+python init_db.py --reset --yes   # minden adat törlése és újrakezdés
+```
+
+A `--migrate` adatvesztés nélkül adja hozzá az új oszlopokat a meglévő
+táblákhoz. Az SQLite nem tud oszlopot törölni vagy típust váltani; ha valaha
+ilyen kellene, az `--info` megmutatja az eltérést, a `--reset` pedig nulláról
+építi újra.
+
+## 9. A beállítás ellenőrzése
 
 Először a konfiguráció, a kamerák megérintése nélkül:
 
@@ -244,7 +279,7 @@ Kamera teszt: 2/2 sikeres.
 
 A kilépési kód `0`, ha minden kamera válaszolt, és `1`, ha bármelyik hibázott.
 
-## 9. A szerver indítása
+## 10. A szerver indítása
 
 ```bash
 python main.py
@@ -292,7 +327,7 @@ portot. Állandó beállításként a `config.yaml`-ben is megadhatod:
 | `--check-model` | a YOLO modell betöltése és a figyelt osztályok kiírása, majd kilépés |
 | `--check-faces` | az arcmodell és az ismert arcok betöltése, majd kilépés |
 
-## 10. Tesztek futtatása
+## 11. Tesztek futtatása
 
 ```bash
 python -m pytest tests -q
@@ -321,6 +356,26 @@ egy külön tesztkészlet a valódi modellt is lefuttatja egy mintaképen.
 | Két különböző embert összekever | emeld a `faces.match_threshold` értékét (pl. 0.50), és ellenőrizd, hogy minden mappában tényleg csak az adott személy van |
 | Egyáltalán nem talál arcot | túl kicsi lehet az arc: csökkentsd a `faces.min_face_size` értékét, emeld a `faces.det_size`-t, vagy vidd közelebb a kamerát |
 | Gyorsan telik a `faces/unknown/` | emeld az `faces.unknown_save_interval_seconds` értékét, vagy regisztráld a visszatérő látogatókat |
+| Túl sok esemény keletkezik | emeld a `storage.event_cooldown_seconds` értékét |
+| Egyáltalán nincs esemény | be van kapcsolva a `storage.save_events`? nő a `/health`-ben az `events.written`? egyáltalán észlel valamit a rendszer? |
+| `unable to open database file` | a `storage.database_url` mappája nem írható |
+| Frissítés után elavult a séma | `python init_db.py --migrate` |
+
+### Az eseménynapló lekérdezése
+
+```bash
+curl -s localhost:8000/api/events | python3 -m json.tool | head -40
+curl -s "localhost:8000/api/events?camera=bejarat&type=person" | python3 -m json.tool
+curl -s "localhost:8000/api/events?from=2026-08-21&to=2026-08-21&per_page=50" | python3 -m json.tool
+curl -s "localhost:8000/api/events?person=Anna" | python3 -m json.tool
+curl -s localhost:8000/api/events/summary | python3 -m json.tool
+curl -s localhost:8000/api/events/12 | python3 -m json.tool     # egy esemény az arcaival
+curl -s localhost:8000/api/events/12/image -o esemeny.jpg       # az esemény képe
+```
+
+Az `/api/events` paraméterei: `camera`, `type`, `person`, `from`, `to`
+(`ÉÉÉÉ-HH-NN` vagy ISO időbélyeg), `page` (1-től) és `per_page` (max 200).
+A válasz tartalmazza az `items`, `total`, `page`, `per_page` és `pages` mezőket.
 
 ### A mentett fájlok és a felismerés pontosságának ellenőrzése
 
