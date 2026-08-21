@@ -21,6 +21,12 @@ cameras:
   - name: "udvar"
     enabled: false
     rtsp_url: "rtsp://192.168.0.102:554/stream1"
+capture:
+  target_fps: 15
+  reconnect_delay_seconds: 5
+web:
+  host: "0.0.0.0"
+  port: 8080
 detection:
   frame_sample_rate: 3
   person_confidence: 0.7
@@ -47,6 +53,12 @@ def test_full_config_is_loaded(tmp_path, monkeypatch):
     assert [camera.name for camera in config.cameras] == ["bejarat", "udvar"]
     assert [camera.name for camera in config.enabled_cameras()] == ["bejarat"]
     assert config.get_camera("bejarat").username == "admin"
+    assert config.capture.target_fps == 15
+    assert config.capture.reconnect_delay_seconds == 5
+    assert config.capture.rtsp_transport == "tcp"  # alapértelmezés
+    assert config.web.host == "0.0.0.0"
+    assert config.web.port == 8080
+    assert config.web.jpeg_quality == 80  # alapértelmezés
     assert config.detection.frame_sample_rate == 3
     assert config.detection.person_confidence == 0.7
     # a meg nem adott detektálási értékek alapértelmezettek maradnak
@@ -208,6 +220,34 @@ class TestValidation:
                 env_path=None,
             )
 
+    @pytest.mark.parametrize(
+        ("section", "key", "value"),
+        [
+            ("capture", "target_fps", 0),
+            ("capture", "rtsp_transport", "sctp"),
+            ("capture", "resize_width", -100),
+            ("capture", "reconnect_delay_seconds", "sokara"),
+            ("web", "port", 99999),
+            ("web", "jpeg_quality", 0),
+            ("web", "stream_fps", -1),
+        ],
+    )
+    def test_invalid_capture_and_web_values_rejected(self, tmp_path, section, key, value):
+        with pytest.raises(ConfigError, match=key):
+            load_config(
+                write_config(
+                    tmp_path,
+                    f"""
+                    {section}:
+                      {key}: {value}
+                    cameras:
+                      - name: "a"
+                        rtsp_url: "rtsp://1.2.3.4:554/stream1"
+                    """,
+                ),
+                env_path=None,
+            )
+
     def test_unknown_detection_key_rejected(self, tmp_path):
         with pytest.raises(ConfigError, match="ismeretlen kulcs"):
             load_config(
@@ -254,3 +294,30 @@ class TestCameraUrl:
         )
         assert camera.safe_url() == "rtsp://admin:***@10.0.0.1:554/stream1"
         assert "titkos" not in camera.safe_url()
+
+
+class TestPrimaryCamera:
+    """A 2. fázis a config.yaml első kameráját streameli."""
+
+    def test_first_camera_is_returned(self, tmp_path, monkeypatch):
+        monkeypatch.setenv("TEST_CAM_USER", "admin")
+        monkeypatch.setenv("TEST_CAM_PASS", "titkos")
+        config = load_config(write_config(tmp_path, BASE_CONFIG), env_path=None)
+
+        assert config.primary_camera().name == "bejarat"
+
+    def test_disabled_first_camera_is_an_error(self, tmp_path):
+        config = load_config(
+            write_config(
+                tmp_path,
+                """
+                cameras:
+                  - name: "kikapcsolt"
+                    enabled: false
+                    rtsp_url: "rtsp://1.2.3.4:554/stream1"
+                """,
+            ),
+            env_path=None,
+        )
+        with pytest.raises(ConfigError, match="ki van kapcsolva"):
+            config.primary_camera()

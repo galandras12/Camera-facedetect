@@ -1,9 +1,9 @@
 """Webes réteg.
 
-Tervezett felelősség: FastAPI alkalmazás, MJPEG élőkép streamelés,
+Felelősség: FastAPI alkalmazás, MJPEG élőkép streamelés, és később az
 esemény- és arclisták megjelenítése.
 
-Állapot: interfész vázlat, megvalósítás nélkül (5. fázis).
+Állapot: a 2. fázisban egy kamera élő képe jelenik meg.
 """
 
 from web.app import create_app

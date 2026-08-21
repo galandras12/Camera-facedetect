@@ -175,14 +175,117 @@ class CameraConfig:
 
 
 # ---------------------------------------------------------------------------
-# Detektálás (a beállításokat a 2-3. fázis fogja használni)
+# Stream olvasás
+# ---------------------------------------------------------------------------
+@dataclass(frozen=True)
+class CaptureConfig:
+    """Az RTSP stream olvasásának beállításai."""
+
+    target_fps: float = 10.0
+    rtsp_transport: str = "tcp"
+    open_timeout_seconds: float = 10.0
+    read_timeout_seconds: float = 15.0
+    reconnect_delay_seconds: float = 5.0
+    resize_width: int | None = 1280
+
+    _ALLOWED_KEYS = {
+        "target_fps", "rtsp_transport", "open_timeout_seconds",
+        "read_timeout_seconds", "reconnect_delay_seconds", "resize_width",
+    }
+
+    @classmethod
+    def from_dict(cls, data: dict[str, Any]) -> "CaptureConfig":
+        where = "capture"
+        _reject_unknown(data, cls._ALLOWED_KEYS, where)
+        defaults = cls()
+
+        transport = str(data.get("rtsp_transport", defaults.rtsp_transport)).lower()
+        if transport not in ("tcp", "udp"):
+            raise ConfigError(
+                f"{where}.rtsp_transport értéke 'tcp' vagy 'udp' lehet, kapott: {transport!r}"
+            )
+
+        resize_width: int | None = None
+        raw_width = data.get("resize_width", defaults.resize_width)
+        if raw_width not in (None, "", 0):
+            try:
+                resize_width = int(raw_width)
+            except (TypeError, ValueError):
+                raise ConfigError(f"{where}.resize_width egész számot vár, kapott: {raw_width!r}") from None
+            if resize_width <= 0:
+                raise ConfigError(f"{where}.resize_width pozitív egész legyen, kapott: {raw_width!r}")
+
+        return cls(
+            target_fps=_positive_number(data, "target_fps", defaults.target_fps, where),
+            rtsp_transport=transport,
+            open_timeout_seconds=_positive_number(
+                data, "open_timeout_seconds", defaults.open_timeout_seconds, where
+            ),
+            read_timeout_seconds=_positive_number(
+                data, "read_timeout_seconds", defaults.read_timeout_seconds, where
+            ),
+            reconnect_delay_seconds=_positive_number(
+                data, "reconnect_delay_seconds", defaults.reconnect_delay_seconds, where
+            ),
+            resize_width=resize_width,
+        )
+
+
+# ---------------------------------------------------------------------------
+# Webes felület
+# ---------------------------------------------------------------------------
+@dataclass(frozen=True)
+class WebConfig:
+    """A FastAPI szerver és az MJPEG stream beállításai."""
+
+    host: str = "127.0.0.1"
+    port: int = 8000
+    stream_fps: float = 10.0
+    jpeg_quality: int = 80
+
+    _ALLOWED_KEYS = {"host", "port", "stream_fps", "jpeg_quality"}
+
+    @classmethod
+    def from_dict(cls, data: dict[str, Any]) -> "WebConfig":
+        where = "web"
+        _reject_unknown(data, cls._ALLOWED_KEYS, where)
+        defaults = cls()
+
+        raw_port = data.get("port", defaults.port)
+        try:
+            port = int(raw_port)
+        except (TypeError, ValueError):
+            raise ConfigError(f"{where}.port egész számot vár, kapott: {raw_port!r}") from None
+        if not 1 <= port <= 65535:
+            raise ConfigError(f"{where}.port 1 és 65535 közötti legyen, kapott: {raw_port!r}")
+
+        raw_quality = data.get("jpeg_quality", defaults.jpeg_quality)
+        try:
+            jpeg_quality = int(raw_quality)
+        except (TypeError, ValueError):
+            raise ConfigError(f"{where}.jpeg_quality egész számot vár, kapott: {raw_quality!r}") from None
+        if not 1 <= jpeg_quality <= 100:
+            raise ConfigError(
+                f"{where}.jpeg_quality 1 és 100 közötti legyen, kapott: {raw_quality!r}"
+            )
+
+        return cls(
+            host=str(data.get("host", defaults.host)),
+            port=port,
+            stream_fps=_positive_number(data, "stream_fps", defaults.stream_fps, where),
+            jpeg_quality=jpeg_quality,
+        )
+
+
+# ---------------------------------------------------------------------------
+# Detektálás (a beállításokat a 3-4. fázis fogja használni)
 # ---------------------------------------------------------------------------
 @dataclass(frozen=True)
 class DetectionConfig:
     """Detektálási beállítások.
 
-    Az itteni értékeket a 2. (objektumfelismerés) és 3. (arcfelismerés)
-    fázis használja majd; most csak betöltjük és validáljuk őket.
+    Az itteni értékeket a felismerési fázisok használják majd; most csak
+    betöltjük és validáljuk őket.
     """
 
     frame_sample_rate: int = 5
@@ -287,6 +390,8 @@ class AppConfig:
     log_file: Path | None
     log_max_bytes: int
     log_backup_count: int
+    capture: CaptureConfig
+    web: WebConfig
     detection: DetectionConfig
     storage: StorageConfig
     cameras: list[CameraConfig] = field(default_factory=list)
@@ -294,6 +399,17 @@ class AppConfig:
 
     def enabled_cameras(self) -> list[CameraConfig]:
         return [camera for camera in self.cameras if camera.enabled]
+
+    def primary_camera(self) -> CameraConfig:
+        """A config.yaml első kamerája - a 2. fázis csak ezt használja."""
+        camera = self.cameras[0]
+        if not camera.enabled:
+            raise ConfigError(
+                f"A config.yaml első kamerája ('{camera.name}') ki van kapcsolva. "
+                "Állítsd az 'enabled' értékét true-ra, vagy tedd a listában előre "
+                "azt a kamerát, amelyiket használni szeretnéd."
+            )
+        return camera
 
     def get_camera(self, name: str) -> CameraConfig:
         for camera in self.cameras:
@@ -382,6 +498,8 @@ def load_config(
         log_file=log_file,
         log_max_bytes=int(app_section.get("log_max_bytes", 5_000_000)),
         log_backup_count=int(app_section.get("log_backup_count", 3)),
+        capture=CaptureConfig.from_dict(_section(data, "capture")),
+        web=WebConfig.from_dict(_section(data, "web")),
         detection=DetectionConfig.from_dict(_section(data, "detection")),
         storage=StorageConfig.from_dict(_section(data, "storage"), base_dir),
         cameras=cameras,

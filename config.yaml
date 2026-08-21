@@ -19,13 +19,15 @@ app:
 # A felhasználó/jelszó a TAPO appban létrehozott "Kamera fiók" adata.
 # ---------------------------------------------------------------------------
 cameras:
+  # A 2. fázisban CSAK a lista első kamerája jelenik meg a weben.
+  # TAPO formátum, hitelesítéssel az URL-ben (a titkok a .env fájlból jönnek):
   - name: "bejarat"
     description: "Bejárati ajtó"
     enabled: true
-    rtsp_url: "rtsp://${CAM_BEJARAT_HOST:-192.168.0.101}:554/stream1"
-    username: "${CAM_BEJARAT_USER:-}"
-    password: "${CAM_BEJARAT_PASS:-}"
+    rtsp_url: "rtsp://${CAM_BEJARAT_USER}:${CAM_BEJARAT_PASS}@${CAM_BEJARAT_HOST}:554/stream1"
 
+  # Ugyanez másképp: az URL hitelesítés nélkül, a felhasználó/jelszó külön
+  # mezőben - a rendszer ilyenkor maga építi be őket az URL-be.
   - name: "udvar"
     description: "Hátsó udvar"
     enabled: false
@@ -34,7 +36,27 @@ cameras:
     password: "${CAM_UDVAR_PASS:-}"
 
 # ---------------------------------------------------------------------------
-# Detektálási beállítások (a 2-3. fázis fogja használni)
+# Stream olvasás (2. fázis)
+# ---------------------------------------------------------------------------
+capture:
+  target_fps: 10                  # ennyi képkockát olvasunk ki másodpercenként
+  rtsp_transport: "tcp"           # tcp (stabilabb) vagy udp
+  open_timeout_seconds: 10        # meddig várjunk a stream megnyitására
+  read_timeout_seconds: 15        # ennyi képkocka nélküli mp után újracsatlakozás
+  reconnect_delay_seconds: 5      # hiba esetén ennyi mp múlva próbálkozunk újra
+  resize_width: 1280              # feldolgozás előtti átméretezés (üres = eredeti)
+
+# ---------------------------------------------------------------------------
+# Webes felület (2. fázis)
+# ---------------------------------------------------------------------------
+web:
+  host: "127.0.0.1"               # 0.0.0.0 = a házi hálózat többi gépéről is elérhető
+  port: 8000
+  stream_fps: 10                  # az MJPEG streamben küldött képkocka/mp
+  jpeg_quality: 80                # 1-100, nagyobb = szebb kép, több sávszélesség
+
+# ---------------------------------------------------------------------------
+# Detektálási beállítások (a következő fázisok fogják használni)
 # ---------------------------------------------------------------------------
 detection:
   frame_sample_rate: 5              # minden hányadik képkockát dolgozzuk fel (1 = mindet)

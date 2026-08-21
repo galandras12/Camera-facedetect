@@ -1,13 +1,14 @@
 """Kamerastream kezelés.
 
-Tervezett felelősség: az RTSP streamek megnyitása, olvasása külön szálon,
-újracsatlakozás hiba esetén, és a legfrissebb képkocka átadása a
-detektálási rétegnek.
+Felelősség: az RTSP streamek megnyitása, olvasása külön szálon,
+újracsatlakozás hiba esetén, és a legfrissebb képkocka átadása a webes
+(és később a felismerési) rétegnek.
 
-Állapot: interfész vázlat - a megvalósítás a 2. fázisban készül el.
+Állapot: a ``CameraStream`` a 2. fázisban elkészült. A több kamerát
+párhuzamosan kezelő ``CameraManager`` továbbra is interfész vázlat.
 """
 
-from capture.camera import CameraStream, Frame
+from capture.camera import CameraStream, Frame, StreamStats
 from capture.manager import CameraManager
 
-__all__ = ["CameraManager", "CameraStream", "Frame"]
+__all__ = ["CameraManager", "CameraStream", "Frame", "StreamStats"]

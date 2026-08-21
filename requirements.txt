@@ -1,17 +1,18 @@
-# --- 1. fázis: alapváz -----------------------------------------------------
+# --- 1-2. fázis: alapváz, kamerastream és webes élőkép ---------------------
 PyYAML==6.0.2
 python-dotenv==1.0.1
-
-# --- Előre ismert függőségek a következő fázisokhoz ------------------------
-opencv-python==4.10.0.84      # kamerastream kezelés (2. fázis)
+opencv-python==4.10.0.84      # RTSP stream olvasás, JPEG kódolás
 numpy==1.26.4                 # az opencv függősége, rögzített verzióval
+fastapi==0.115.0              # webes felület
+uvicorn[standard]==0.30.6     # ASGI szerver
+jinja2==3.1.4                 # HTML sablonok
+
+# --- Előre ismert függőség a következő fázisokhoz --------------------------
 SQLAlchemy==2.0.35            # adatmodellek (4. fázis)
-fastapi==0.115.0              # webes felület (5. fázis)
-uvicorn[standard]==0.30.6     # ASGI szerver (5. fázis)
-jinja2==3.1.4                 # HTML sablonok (5. fázis)
 
 # --- Fejlesztés / tesztelés ------------------------------------------------
 pytest==8.3.3
+httpx==0.27.2                 # a FastAPI TestClient és a végpont tesztek függősége
 
 # A YOLO (ultralytics) és az arcfelismerő (insightface / face_recognition)
-# csomagok a 2. és 3. fázisban kerülnek ide.
+# csomagok a felismerési fázisokban kerülnek ide.

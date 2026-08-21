@@ -1,6 +1,7 @@
 """Több kamera streamjének egyidejű kezelése (interfész vázlat).
 
-Megvalósítás: 2. fázis.
+Megvalósítás: későbbi fázis. A 2. fázis még csak a config.yaml első
+kameráját streameli, egyetlen ``CameraStream`` példánnyal.
 """
 
 from __future__ import annotations
@@ -26,16 +27,16 @@ class CameraManager:
 
     def start_all(self) -> "CameraManager":
         """Elindítja az összes kamera streamjét."""
-        raise NotImplementedError("A stream kezelés a 2. fázisban készül el.")
+        raise NotImplementedError("A több kamerás kezelés egy későbbi fázisban készül el.")
 
     def stop_all(self) -> None:
         """Leállítja az összes kamera streamjét."""
-        raise NotImplementedError("A stream kezelés a 2. fázisban készül el.")
+        raise NotImplementedError("A több kamerás kezelés egy későbbi fázisban készül el.")
 
     def get(self, name: str) -> CameraStream:
         """Egy adott kamera streamje név alapján."""
-        raise NotImplementedError("A stream kezelés a 2. fázisban készül el.")
+        raise NotImplementedError("A több kamerás kezelés egy későbbi fázisban készül el.")
 
     def latest_frames(self) -> dict[str, Frame]:
         """A kamerák legfrissebb képkockái kameranév szerint."""
-        raise NotImplementedError("A stream kezelés a 2. fázisban készül el.")
+        raise NotImplementedError("A több kamerás kezelés egy későbbi fázisban készül el.")
