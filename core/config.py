@@ -92,6 +92,17 @@ def _positive_number(data: dict[str, Any], key: str, default: float, where: str)
     return value
 
 
+def _positive_int(data: dict[str, Any], key: str, default: int, where: str) -> int:
+    raw = data.get(key, default)
+    try:
+        value = int(raw)
+    except (TypeError, ValueError):
+        raise ConfigError(f"{where}.{key} egész számot vár, kapott: {raw!r}") from None
+    if value < 1:
+        raise ConfigError(f"{where}.{key} legalább 1 legyen, kapott: {raw!r}")
+    return value
+
+
 def _confidence(data: dict[str, Any], key: str, default: float, where: str) -> float:
     raw = data.get(key, default)
     try:
@@ -316,16 +327,13 @@ class DetectionConfig:
     draw_boxes: bool = True
     box_color: tuple[int, int, int] = (0, 215, 255)  # BGR: borostyánsárga
     overlay_max_age_seconds: float = 2.0
-    face_confidence: float = 0.6
-    face_match_threshold: float = 0.5
     min_detection_interval_seconds: float = 2.0
 
     _ALLOWED_KEYS = {
         "enabled", "model_path", "device", "classes", "frame_sample_rate",
         "object_confidence", "person_confidence", "animal_confidence",
         "class_confidence", "max_detections", "draw_boxes", "box_color",
-        "overlay_max_age_seconds", "face_confidence", "face_match_threshold",
-        "min_detection_interval_seconds",
+        "overlay_max_age_seconds", "min_detection_interval_seconds",
     }
 
     @property
@@ -433,13 +441,110 @@ class DetectionConfig:
             overlay_max_age_seconds=_positive_number(
                 data, "overlay_max_age_seconds", defaults.overlay_max_age_seconds, where
             ),
-            face_confidence=_confidence(data, "face_confidence", defaults.face_confidence, where),
-            face_match_threshold=_confidence(
-                data, "face_match_threshold", defaults.face_match_threshold, where
-            ),
             min_detection_interval_seconds=_positive_number(
                 data, "min_detection_interval_seconds", defaults.min_detection_interval_seconds, where
             ),
+        )
+
+
+# ---------------------------------------------------------------------------
+# Arcfelismerés
+# ---------------------------------------------------------------------------
+@dataclass(frozen=True)
+class FaceConfig:
+    """Arcfelismerés és arcmentés beállításai.
+
+    A felismerés az InsightFace (ArcFace) modellcsomagjaira épül; a
+    ``model_pack`` választja ki, melyik legyen: a ``buffalo_s`` gyorsabb,
+    a ``buffalo_l`` pontosabb.
+    """
+
+    enabled: bool = True
+    model_pack: str = "buffalo_s"
+    device: str = "cpu"
+    det_size: int = 320
+    detection_confidence: float = 0.5
+    match_threshold: float = 0.45
+    min_face_size: int = 40
+    crop_margin: float = 0.15
+    save_unknown: bool = True
+    save_known: bool = True
+    unknown_save_interval_seconds: float = 30.0
+    known_save_interval_minutes: float = 60.0
+    draw_boxes: bool = True
+    known_color: tuple[int, int, int] = (118, 230, 0)   # BGR: zöld
+    unknown_color: tuple[int, int, int] = (82, 82, 255)  # BGR: piros
+    cache_file: Path = Path("faces/known/.embeddings.pkl")
+
+    _ALLOWED_KEYS = {
+        "enabled", "model_pack", "device", "det_size", "detection_confidence",
+        "match_threshold", "min_face_size", "crop_margin", "save_unknown",
+        "save_known", "unknown_save_interval_seconds", "known_save_interval_minutes",
+        "draw_boxes", "known_color", "unknown_color", "cache_file",
+    }
+
+    @property
+    def known_save_interval_seconds(self) -> float:
+        return self.known_save_interval_minutes * 60.0
+
+    @classmethod
+    def from_dict(cls, data: dict[str, Any], base_dir: Path) -> "FaceConfig":
+        where = "faces"
+        _reject_unknown(data, cls._ALLOWED_KEYS, where)
+        defaults = cls()
+
+        model_pack = str(data.get("model_pack", defaults.model_pack)).strip()
+        if not model_pack:
+            raise ConfigError(f"{where}.model_pack nem lehet üres (pl. 'buffalo_s').")
+
+        device = str(data.get("device", defaults.device)).strip()
+        if not device:
+            raise ConfigError(f"{where}.device nem lehet üres (pl. 'cpu').")
+
+        det_size = _positive_int(data, "det_size", defaults.det_size, where)
+        min_face_size = _positive_int(data, "min_face_size", defaults.min_face_size, where)
+
+        raw_margin = data.get("crop_margin", defaults.crop_margin)
+        try:
+            crop_margin = float(raw_margin)
+        except (TypeError, ValueError):
+            raise ConfigError(f"{where}.crop_margin számot vár, kapott: {raw_margin!r}") from None
+        if not 0.0 <= crop_margin <= 1.0:
+            raise ConfigError(
+                f"{where}.crop_margin 0 és 1 közötti arány legyen, kapott: {raw_margin!r}"
+            )
+
+        return cls(
+            enabled=bool(data.get("enabled", defaults.enabled)),
+            model_pack=model_pack,
+            device=device,
+            det_size=det_size,
+            detection_confidence=_confidence(
+                data, "detection_confidence", defaults.detection_confidence, where
+            ),
+            match_threshold=_confidence(data, "match_threshold", defaults.match_threshold, where),
+            min_face_size=min_face_size,
+            crop_margin=crop_margin,
+            save_unknown=bool(data.get("save_unknown", defaults.save_unknown)),
+            save_known=bool(data.get("save_known", defaults.save_known)),
+            unknown_save_interval_seconds=_positive_number(
+                data, "unknown_save_interval_seconds", defaults.unknown_save_interval_seconds, where
+            ),
+            known_save_interval_minutes=_positive_number(
+                data, "known_save_interval_minutes", defaults.known_save_interval_minutes, where
+            ),
+            draw_boxes=bool(data.get("draw_boxes", defaults.draw_boxes)),
+            known_color=(
+                _parse_color(data["known_color"], f"{where}.known_color")
+                if "known_color" in data
+                else defaults.known_color
+            ),
+            unknown_color=(
+                _parse_color(data["unknown_color"], f"{where}.unknown_color")
+                if "unknown_color" in data
+                else defaults.unknown_color
+            ),
+            cache_file=_resolve_path(data.get("cache_file", defaults.cache_file), base_dir),
         )
 
 
@@ -503,6 +608,7 @@ class AppConfig:
     capture: CaptureConfig
     web: WebConfig
     detection: DetectionConfig
+    faces: FaceConfig
     storage: StorageConfig
     cameras: list[CameraConfig] = field(default_factory=list)
     config_path: Path | None = None
@@ -600,6 +706,7 @@ def load_config(
         capture=CaptureConfig.from_dict(_section(data, "capture")),
         web=WebConfig.from_dict(_section(data, "web")),
         detection=DetectionConfig.from_dict(_section(data, "detection")),
+        faces=FaceConfig.from_dict(_section(data, "faces"), base_dir),
         storage=StorageConfig.from_dict(_section(data, "storage"), base_dir),
         cameras=cameras,
         config_path=config_path,

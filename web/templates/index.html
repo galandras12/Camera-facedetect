@@ -23,6 +23,7 @@
           <span class="tile__name">{{ camera.name }}</span>
           <span class="tile__status status status--unknown">...</span>
           <span class="tile__objects"></span>
+          <span class="tile__faces"></span>
           {% if camera.description %}
           <span class="tile__description">{{ camera.description }}</span>
           {% endif %}
@@ -74,6 +75,18 @@
             ([label, count]) => (count > 1 ? `${label} x${count}` : label)
           );
           objects.textContent = parts.join(", ");
+
+          // Felismert arcok: a nevek, illetve az ismeretlenek száma.
+          const faces = tile.querySelector(".tile__faces");
+          const faceInfo = camera.detection ? camera.detection.faces || {} : {};
+          const names = faceInfo.known || [];
+          const unknown = faceInfo.unknown || 0;
+          const labels = [...names];
+          if (unknown > 0) {
+            labels.push(unknown > 1 ? `${unknown} ismeretlen` : "ismeretlen");
+          }
+          faces.textContent = labels.join(" · ");
+          faces.className = names.length ? "tile__faces tile__faces--known" : "tile__faces";
         }
       } catch (error) {
         setBadge(summary, "a szerver nem válaszol", "offline");

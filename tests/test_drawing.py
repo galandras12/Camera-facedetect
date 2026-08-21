@@ -99,3 +99,67 @@ def test_multiple_detections_are_all_drawn(detection_config):
 
     assert tuple(int(v) for v in canvas[10, 10]) == detection_config.box_color
     assert tuple(int(v) for v in canvas[200, 200]) == detection_config.box_color
+
+
+# ---------------------------------------------------------------------------
+# Arckeretek (5. fázis)
+# ---------------------------------------------------------------------------
+from core.config import FaceConfig  # noqa: E402
+from detection.drawing import draw_faces, draw_overlay  # noqa: E402
+from detection.face_recognizer import FaceMatch  # noqa: E402
+
+GREEN = (118, 230, 0)
+RED = (82, 82, 255)
+
+
+def face(bbox=(100, 80, 200, 200), name="Anna", similarity=0.82):
+    return FaceMatch(bbox=bbox, confidence=0.9, person_name=name, similarity=similarity)
+
+
+def test_known_face_gets_the_known_color():
+    canvas = draw_faces(blank(), [face()], FaceConfig())
+
+    assert tuple(int(v) for v in canvas[80, 100]) == GREEN
+
+
+def test_unknown_face_gets_the_unknown_color():
+    canvas = draw_faces(blank(), [face(name=None, similarity=0.1)], FaceConfig())
+
+    assert tuple(int(v) for v in canvas[80, 100]) == RED
+
+
+def test_faces_do_not_modify_the_original():
+    image = blank()
+    original = image.copy()
+
+    draw_faces(image, [face()], FaceConfig())
+
+    assert np.array_equal(image, original)
+
+
+def test_overlay_draws_objects_and_faces_together(detection_config):
+    canvas = draw_overlay(
+        blank(),
+        [detection(bbox=(10, 10, 300, 400))],
+        [face(bbox=(100, 80, 200, 200))],
+        detection_config,
+        FaceConfig(),
+    )
+
+    assert tuple(int(v) for v in canvas[10, 10]) == detection_config.box_color
+    assert tuple(int(v) for v in canvas[80, 100]) == GREEN
+
+
+def test_overlay_respects_the_draw_switches(detection_config):
+    config = DetectionConfig(**{**vars(detection_config), "draw_boxes": False})
+    faces_off = FaceConfig(draw_boxes=False)
+
+    canvas = draw_overlay(blank(), [detection()], [face()], config, faces_off)
+
+    assert not canvas.any(), "semmit nem kellett volna rajzolni"
+
+
+def test_overlay_without_findings_returns_the_same_frame(detection_config):
+    image = blank()
+
+    assert draw_overlay(image, [], [], detection_config, FaceConfig()) is image

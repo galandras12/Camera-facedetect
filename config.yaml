@@ -98,10 +98,32 @@ detection:
   box_color: "#FFD700"              # a keret és a felirat háttere (#RRGGBB)
   overlay_max_age_seconds: 2        # ennél régebbi találatot már nem rajzolunk ki
 
-  # Az arcfelismeréshez tartozó értékek (későbbi fázis)
-  face_confidence: 0.6
-  face_match_threshold: 0.5
-  min_detection_interval_seconds: 2
+  min_detection_interval_seconds: 2   # azonos esemény újramentésének minimális időköze
+
+# ---------------------------------------------------------------------------
+# Arcfelismerés (InsightFace / ArcFace)
+# ---------------------------------------------------------------------------
+faces:
+  enabled: true
+  model_pack: "buffalo_s"           # buffalo_s = gyorsabb, buffalo_l = pontosabb
+  device: "cpu"                     # "cpu" vagy "cuda"
+  det_size: 320                     # az arcdetektálás bemeneti mérete (kisebb = gyorsabb)
+  detection_confidence: 0.5         # ennél biztosabb arcokat dolgozunk fel
+  match_threshold: 0.45             # koszinusz hasonlóság: efelett "ismert" a személy
+  min_face_size: 40                 # ennél kisebb (képpont) arcot kihagyunk
+  crop_margin: 0.15                 # ráhagyás a person doboz körül a kivágásnál
+
+  # Mentés
+  save_unknown: true                # ismeretlen arc mentése a faces/unknown mappába
+  save_known: true                  # ismert arcról is mentsünk néha friss képet
+  unknown_save_interval_seconds: 30 # kameránként ennél sűrűbben ne mentsen ismeretlent
+  known_save_interval_minutes: 60   # ismert személyről ennyi percenként egy friss kép
+
+  # Megjelenítés
+  draw_boxes: true
+  known_color: "#00E676"            # ismert arc kerete (#RRGGBB)
+  unknown_color: "#FF5252"          # ismeretlen arc kerete
+  cache_file: "faces/known/.embeddings.pkl"
 
 # ---------------------------------------------------------------------------
 # Mentési útvonalak és adatbázis (relatív útvonal = a config.yaml mappájához képest)

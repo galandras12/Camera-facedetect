@@ -9,8 +9,9 @@ felület elindításán. Becsült idő: 15–20 perc.
 
 - **Python 3.11 vagy újabb** (`python3 --version`)
 - Egy vagy több **TAPO IP kamera** ugyanazon a helyi hálózaton
-- Kb. 1,5 GB szabad hely (OpenCV, FastAPI és a YOLOv8-hoz a PyTorch)
-- Az első indításhoz internet: a `yolov8n.pt` súlyfájl egyszer letöltődik
+- Kb. 2 GB szabad hely (OpenCV, FastAPI, PyTorch, InsightFace)
+- Az első indításhoz internet: a `yolov8n.pt` súlyfájl és az InsightFace
+  modellcsomag egyszer letöltődik
 - Linux, macOS vagy Windows
 
 ## 2. A kamera előkészítése
@@ -51,7 +52,7 @@ pip install -r requirements.txt
 ```
 
 A telepítés felhúzza az OpenCV-t, a FastAPI-t, az uvicornt, az ultralytics-et
-(YOLOv8) és a függőségeiket.
+(YOLOv8), az insightface-t (arcfelismerés) és a függőségeiket.
 
 **Kisebb telepítés GPU nélküli gépen.** Az `ultralytics` a PyTorch-ot is
 telepíti, aminek az alapértelmezett csomagja CUDA támogatással jön, és nagy.
@@ -153,7 +154,48 @@ Hasznos osztálynevek a COCO készletből: `person`, `cat`, `dog`, `bird`, `hors
 Az élő képet a felismerés soha nem lassítja — külön szálakon fut —, így a
 stream akkor is folyamatos marad, ha a modell lemarad.
 
-## 7. A beállítás ellenőrzése
+## 7. Az arcfelismerés beállítása
+
+A `config.yaml` `faces` szekciója szabályozza a felismerést és a mentést:
+
+```yaml
+faces:
+  enabled: true
+  model_pack: "buffalo_s"           # buffalo_s = gyorsabb, buffalo_l = pontosabb
+  device: "cpu"
+  det_size: 320                     # az arcdetektálás bemeneti mérete (kisebb = gyorsabb)
+  match_threshold: 0.45             # efeletti koszinusz hasonlóság = ismert személy
+  min_face_size: 40                 # ennél kisebb (képpont) arcot kihagyunk
+  save_unknown: true
+  unknown_save_interval_seconds: 30 # kameránkénti ritkítás az ismeretlen mentéseknél
+  known_save_interval_minutes: 60   # ismert személyről óránként egy friss kép
+  known_color: "#00E676"
+  unknown_color: "#FF5252"
+```
+
+### Ismert személy regisztrálása
+
+```bash
+python register_face.py --name "Anna" anna1.jpg anna2.jpg
+python register_face.py --list        # ki van felvéve
+python register_face.py --remove "Anna"
+python register_face.py --rebuild     # az embedding cache újraépítése
+```
+
+A képek a `faces/known/Anna/` mappába másolódnak, és ezek lesznek a személy
+referencia képei. Két-három, különböző szögből készült fotó sokkal jobban
+működik, mint egyetlen kép. Az eszköz ellenőrzi, hogy tényleg felismerhető-e
+arc a képen, és a használhatatlan képeket visszautasítja.
+
+**Ne vágd szorosan az arcra a referencia képet.** A detektornak kell némi
+kontextus körülötte; egy szorosan kivágott arcot gyakran meg sem talál. Hagyd
+rajta a vállat és egy kis hátteret.
+
+A futás közben készült pillanatképek a `faces/known/<Név>/seen/` mappába
+kerülnek, és szándékosan *nem* számítanak referenciának — így egy rosszul
+sikerült képkocka soha nem rontja el a felismerést.
+
+## 8. A beállítás ellenőrzése
 
 Először a konfiguráció, a kamerák megérintése nélkül:
 
@@ -172,6 +214,15 @@ Végül a felismerő modell (első futáskor letölti a súlyfájlt):
 ```bash
 python main.py --check-model
 ```
+
+És az arcfelismerés:
+
+```bash
+python main.py --check-faces
+```
+
+Betölti az arcmodellt, és kiírja a regisztrált személyeket a hozzájuk tartozó
+referencia képek számával.
 
 Sikeres futás így néz ki:
 
@@ -193,7 +244,7 @@ Kamera teszt: 2/2 sikeres.
 
 A kilépési kód `0`, ha minden kamera válaszolt, és `1`, ha bármelyik hibázott.
 
-## 8. A szerver indítása
+## 9. A szerver indítása
 
 ```bash
 python main.py
@@ -239,8 +290,9 @@ portot. Állandó beállításként a `config.yaml`-ben is megadhatod:
 | `--check` | konfiguráció betöltése és ellenőrzése, majd kilépés |
 | `--check-cameras` | minden engedélyezett kamera tesztelése, majd kilépés |
 | `--check-model` | a YOLO modell betöltése és a figyelt osztályok kiírása, majd kilépés |
+| `--check-faces` | az arcmodell és az ismert arcok betöltése, majd kilépés |
 
-## 9. Tesztek futtatása
+## 10. Tesztek futtatása
 
 ```bash
 python -m pytest tests -q
@@ -265,5 +317,24 @@ egy külön tesztkészlet a valódi modellt is lefuttatja egy mintaképen.
 | Nincsenek keretek a képen | nézd meg a `/health`-et: `model_loaded` igaz? nő a `frames_processed`? benne van az objektum a `classes` listában? a küszöb felett van a találat? |
 | Lemarad a felismerés | növeld a `frame_sample_rate` értékét, csökkentsd a `capture.resize_width`-et, vagy szűkítsd a `classes` listát |
 | Túl sok téves keret | emeld a kategória küszöbét, vagy adj hozzá `class_confidence` felülírást |
+| Egy ismert személyt nem ismer fel | vegyél fel több referencia képet más szögekből, vagy csökkentsd kicsit a `faces.match_threshold` értékét (pl. 0.40) |
+| Két különböző embert összekever | emeld a `faces.match_threshold` értékét (pl. 0.50), és ellenőrizd, hogy minden mappában tényleg csak az adott személy van |
+| Egyáltalán nem talál arcot | túl kicsi lehet az arc: csökkentsd a `faces.min_face_size` értékét, emeld a `faces.det_size`-t, vagy vidd közelebb a kamerát |
+| Gyorsan telik a `faces/unknown/` | emeld az `faces.unknown_save_interval_seconds` értékét, vagy regisztráld a visszatérő látogatókat |
+
+### A mentett fájlok és a felismerés pontosságának ellenőrzése
+
+```bash
+ls -lt faces/unknown/ | head           # a legfrissebb ismeretlen arcok
+ls -lt "faces/known/Anna/seen/" | head # friss pillanatképek egy ismert személyről
+grep "Ismert arc" logs/surveillance.log | tail    # felismerések százalékkal
+grep "Ismeretlen arc" logs/surveillance.log | tail
+curl -s localhost:8000/health | python3 -m json.tool
+```
+
+A `/health` válasz kameránként megmutatja, kiket lát éppen a rendszer, hány
+ismeretlen arc van, és hány képkockát dolgozott fel a felismerés. Minden
+felismerés naplózva van a hasonlósági százalékkal — ezt a számot érdemes
+figyelni, amikor a `match_threshold` értéket hangolod.
 
 A naplók a `logs/surveillance.log` fájlba (forgatva) és a konzolra kerülnek.

@@ -3,9 +3,71 @@
 Hungarian version: [CHANGELOG.hu.md](CHANGELOG.hu.md)
 
 All notable changes to this project, grouped by development phase. The
-project is built in 7 phases; phases 1–4 are complete.
+project is built in 7 phases; phases 1–5 are complete.
 
 ## [Initial phases]
+
+### Phase 5 — Face recognition and face capture
+
+**Face recognition**
+- Added `InsightFaceEmbedder` around InsightFace (ArcFace, 512-d embeddings) on
+  ONNX Runtime; the model loads lazily and `buffalo_s` is the default pack
+- Added `FaceRecognizer`: faces are searched inside the `person` boxes YOLO
+  found, on a crop taken with margin, and the coordinates are mapped back to
+  the full frame
+- The same face seen through overlapping person boxes is deduplicated by
+  bounding-box overlap, so it is neither processed nor saved twice
+- Faces smaller than `faces.min_face_size` are skipped: they cannot produce a
+  usable embedding
+- Chose InsightFace over the dlib-based `face_recognition`: better accuracy on
+  the angled faces a camera actually sees, CPU-optimised ONNX inference, and a
+  plain pip install with no compiler needed
+
+**Known faces**
+- Added `KnownFaceDatabase`: reference photos live in `faces/known/<Name>/` and
+  their embeddings are built at startup
+- Embeddings are cached in a `.pkl` keyed by a fingerprint of the reference
+  files and the model pack, so the cache rebuilds automatically when either
+  changes; a corrupt cache is rebuilt instead of failing
+- Only the direct image files of a person folder count as references —
+  subfolders (such as `seen/`) are deliberately excluded
+- The database and the save throttle are shared between cameras, while each
+  camera keeps its own model instance for independence
+
+**Saving**
+- Unknown faces are saved to `faces/unknown/` as `timestamp_camera.jpg`,
+  rate-limited by `faces.unknown_save_interval_seconds`
+- Known faces are logged by name and only re-saved once per
+  `faces.known_save_interval_minutes` (default: hourly), into
+  `faces/known/<Name>/seen/` so a snapshot never becomes a reference
+- Both kinds of saving can be switched off in the configuration
+
+**CLI**
+- Added `register_face.py`: `--name` to register someone from photos, `--list`,
+  `--remove` and `--rebuild`; it verifies with the model that each photo really
+  contains a face, and refuses unsafe names
+- `main.py --check-faces` loads the face model and lists the registered people
+
+**Web interface**
+- Face boxes are drawn on the stream: green with the name and match percentage
+  for a known person, red with "ismeretlen" for an unknown one
+- `draw_overlay()` draws object and face boxes with a single frame copy
+- `/health` reports the registered people and, per camera, the names currently
+  visible plus the number of unknown faces
+- Tiles show the recognised names in green and unknown faces in red
+
+**Configuration**
+- New `faces` section: model pack, device, detection size, match threshold,
+  minimum face size, crop margin, saving rules, colours and cache path
+- The former `detection.face_confidence` and `detection.face_match_threshold`
+  keys moved into this section
+
+**Tests**
+- 222 tests in total; new suites for the face database (cache rebuild, corrupt
+  cache, reference scanning), the recognizer (coordinate mapping, throttling,
+  deduplication), the CLI and the web integration — all with a fake face model
+- An opt-in suite runs the real InsightFace model when the pack is available
+  locally, including a full register-then-recognise round trip
 
 ### Phase 4 — Object, person and animal detection with YOLOv8
 
@@ -174,6 +236,5 @@ project is built in 7 phases; phases 1–4 are complete.
 
 ## [Planned]
 
-- Phase 5 — Face recognition and face capture (known / unknown)
 - Phase 6 — SQLite + SQLAlchemy, event and file storage
 - Phase 7 — Tuning, notifications, operations

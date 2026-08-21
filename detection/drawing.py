@@ -3,6 +3,9 @@
 A keret és a felirat stílusa a Frigate-hez hasonló: vékony, élénk (alapból
 borostyánsárga) keret, fölötte kitöltött hátterű felirat az osztály nevével
 és a magabiztossággal százalékban.
+
+Az arcok külön színt kapnak: az ismert személy zöld keretet a nevével, az
+ismeretlen piros keretet "ismeretlen" felirattal.
 """
 
 from __future__ import annotations
@@ -11,7 +14,8 @@ from typing import Any, Sequence
 
 import cv2
 
-from core.config import DetectionConfig
+from core.config import DetectionConfig, FaceConfig
+from detection.face_recognizer import FaceMatch
 from detection.object_detector import Detection
 
 FONT = cv2.FONT_HERSHEY_SIMPLEX
@@ -100,3 +104,69 @@ def _draw_label(
         font_thickness,
         cv2.LINE_AA,
     )
+
+
+def draw_faces(
+    image: Any,
+    faces: Sequence[FaceMatch],
+    config: FaceConfig,
+) -> Any:
+    """Arckeretek és nevek rajzolása a képkocka másolatára.
+
+    Ismert arc: zöld keret a névvel és az egyezés százalékával.
+    Ismeretlen arc: piros keret "ismeretlen" felirattal.
+    """
+    if not faces:
+        return image
+
+    canvas = image.copy()
+    height, width = canvas.shape[:2]
+    font_scale, font_thickness, box_thickness, padding = _scale_for(width)
+
+    for face in faces:
+        color = config.known_color if face.is_known else config.unknown_color
+        x1, y1, x2, y2 = face.bbox
+        x1 = max(0, min(x1, width - 1))
+        y1 = max(0, min(y1, height - 1))
+        x2 = max(0, min(x2, width - 1))
+        y2 = max(0, min(y2, height - 1))
+        cv2.rectangle(canvas, (x1, y1), (x2, y2), color, box_thickness)
+        _draw_label(canvas, face.caption, (x1, y1), color, font_scale, font_thickness, padding)
+
+    return canvas
+
+
+def draw_overlay(
+    image: Any,
+    detections: Sequence[Detection],
+    faces: Sequence[FaceMatch],
+    detection_config: DetectionConfig,
+    face_config: FaceConfig | None = None,
+) -> Any:
+    """Objektum- és arckeretek egy menetben, egyetlen képmásolattal."""
+    canvas = image
+    if detections and detection_config.draw_boxes:
+        canvas = draw_detections(canvas, detections, detection_config)
+    if faces and face_config is not None and face_config.draw_boxes:
+        # Ha az objektumkeretek már készültek, azon a másolaton dolgozunk
+        # tovább - így legfeljebb egy másolat készül képkockánként.
+        if canvas is image:
+            canvas = draw_faces(canvas, faces, face_config)
+        else:
+            _draw_faces_in_place(canvas, faces, face_config)
+    return canvas
+
+
+def _draw_faces_in_place(canvas: Any, faces: Sequence[FaceMatch], config: FaceConfig) -> None:
+    """Arckeretek rajzolása egy már meglévő másolatra."""
+    height, width = canvas.shape[:2]
+    font_scale, font_thickness, box_thickness, padding = _scale_for(width)
+    for face in faces:
+        color = config.known_color if face.is_known else config.unknown_color
+        x1, y1, x2, y2 = face.bbox
+        x1 = max(0, min(x1, width - 1))
+        y1 = max(0, min(y1, height - 1))
+        x2 = max(0, min(x2, width - 1))
+        y2 = max(0, min(y2, height - 1))
+        cv2.rectangle(canvas, (x1, y1), (x2, y2), color, box_thickness)
+        _draw_label(canvas, face.caption, (x1, y1), color, font_scale, font_thickness, padding)

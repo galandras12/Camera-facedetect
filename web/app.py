@@ -24,7 +24,7 @@ from fastapi.templating import Jinja2Templates
 
 from capture import CameraManager
 from core.config import AppConfig, ConfigError
-from detection import DetectionPipeline, draw_detections
+from detection import DetectionPipeline, draw_overlay
 from detection.pipeline import DetectorFactory, default_detector_factory
 from web.streaming import MEDIA_TYPE, mjpeg_frames
 
@@ -34,11 +34,16 @@ TEMPLATES_DIR = Path(__file__).resolve().parent / "templates"
 STATIC_DIR = Path(__file__).resolve().parent / "static"
 
 
-def create_app(config: AppConfig, detector_factory: "DetectorFactory | None" = None) -> FastAPI:
+def create_app(
+    config: AppConfig,
+    detector_factory: "DetectorFactory | None" = None,
+    recognizer_factory=None,
+) -> FastAPI:
     """Létrehozza és beállítja a FastAPI alkalmazást.
 
     :param config: a betöltött konfiguráció
     :param detector_factory: felülírható detektor gyár (teszteléshez)
+    :param recognizer_factory: felülírható arcfelismerő gyár (teszteléshez)
     :returns: a futtatható FastAPI példány
     :raises ConfigError: ha egyetlen engedélyezett kamera sincs
     """
@@ -56,11 +61,12 @@ def create_app(config: AppConfig, detector_factory: "DetectorFactory | None" = N
         manager = CameraManager(cameras, config.capture)
         # A pipeline a kamerák FrameStore-jára iratkozik fel, kameránként
         # külön sorral - így a modell futása nem lassítja a stream olvasását.
-        pipeline = DetectionPipeline(
-            config.detection,
+        pipeline = DetectionPipeline.from_app_config(
+            config,
             [camera.name for camera in cameras],
             manager.store,
             detector_factory=detector_factory or default_detector_factory,
+            recognizer_factory=recognizer_factory,
         )
         app.state.manager = manager
         app.state.pipeline = pipeline
@@ -88,16 +94,20 @@ def create_app(config: AppConfig, detector_factory: "DetectorFactory | None" = N
         return getattr(request.app.state, "pipeline", None)
 
     def make_overlay(request: Request, camera_id: str):
-        """Rátét, ami a friss felismeréseket rajzolja a képkockára."""
+        """Rátét, ami a friss felismeréseket (objektumok + arcok) rajzolja ki."""
         pipeline = get_pipeline(request)
-        if pipeline is None or not pipeline.enabled or not config.detection.draw_boxes:
+        if pipeline is None or not pipeline.enabled:
+            return None
+        if not config.detection.draw_boxes and not config.faces.draw_boxes:
             return None
 
         def overlay(image):
             result = pipeline.fresh(camera_id)
-            if result is None or not result.detections:
+            if result is None or (not result.detections and not result.faces):
                 return image
-            return draw_detections(image, result.detections, config.detection)
+            return draw_overlay(
+                image, result.detections, result.faces, config.detection, config.faces
+            )
 
         return overlay
 
@@ -179,6 +189,10 @@ def create_app(config: AppConfig, detector_factory: "DetectorFactory | None" = N
             "cameras_connected": connected,
             "detection_enabled": bool(pipeline is not None and pipeline.enabled),
             "detection_classes": list(config.detection.classes),
+            "faces_enabled": bool(
+                pipeline is not None and pipeline.enabled and config.faces.enabled
+            ),
+            "known_people": _known_people(pipeline),
             "cameras": cameras_status,
         }
 
@@ -199,6 +213,11 @@ def _detection_status(pipeline: DetectionPipeline, camera_name: str) -> dict:
         "last_error": stats.last_error if stats else None,
     }
     if result is not None:
+        status["faces"] = {
+            "known": result.known_names,
+            "unknown": result.unknown_faces,
+            "total": len(result.faces),
+        }
         status["objects"] = result.summary()
         status["detections"] = [
             {
@@ -213,4 +232,24 @@ def _detection_status(pipeline: DetectionPipeline, camera_name: str) -> dict:
     else:
         status["objects"] = {}
         status["detections"] = []
+        status["faces"] = {"known": [], "unknown": 0, "total": 0}
+    if stats is not None:
+        status["faces_processed"] = {
+            "enabled": stats.faces_enabled,
+            "found": stats.faces_found,
+            "known": stats.known_faces,
+            "unknown": stats.unknown_faces,
+            "last_error": stats.last_face_error,
+        }
     return status
+
+
+def _known_people(pipeline: "DetectionPipeline | None") -> list[str]:
+    """A regisztrált (ismert) személyek nevei, ha az arcfelismerés fut."""
+    if pipeline is None:
+        return []
+    for worker in getattr(pipeline, "_workers", {}).values():
+        recognizer = worker.face_recognizer
+        if recognizer is not None and recognizer.is_loaded:
+            return recognizer.known_names
+    return []

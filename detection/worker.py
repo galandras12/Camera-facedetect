@@ -31,6 +31,8 @@ from dataclasses import dataclass, field, replace
 
 from capture.camera import Frame
 from core.config import DetectionConfig
+from detection.face_embedder import FaceModelError
+from detection.face_recognizer import FaceMatch, FaceRecognizer
 from detection.object_detector import Detection, DetectorError, ObjectDetector
 
 logger = logging.getLogger(__name__)
@@ -48,6 +50,7 @@ class DetectionResult:
     frame_index: int
     frame_timestamp: float
     duration_ms: float
+    faces: tuple[FaceMatch, ...] = ()
     created_at: float = field(default_factory=time.time)
 
     @property
@@ -65,6 +68,19 @@ class DetectionResult:
             counts[detection.label] = counts.get(detection.label, 0) + 1
         return counts
 
+    @property
+    def person_boxes(self) -> list[tuple[int, int, int, int]]:
+        """A "person" találatok dobozai - ezeken fut az arcfelismerés."""
+        return [d.bbox for d in self.detections if d.category == "person"]
+
+    @property
+    def known_names(self) -> list[str]:
+        return sorted({face.person_name for face in self.faces if face.person_name})
+
+    @property
+    def unknown_faces(self) -> int:
+        return sum(1 for face in self.faces if not face.is_known)
+
 
 @dataclass(frozen=True)
 class DetectionStats:
@@ -78,6 +94,11 @@ class DetectionStats:
     errors: int = 0
     average_ms: float = 0.0
     last_error: str | None = None
+    faces_enabled: bool = False
+    faces_found: int = 0
+    known_faces: int = 0
+    unknown_faces: int = 0
+    last_face_error: str | None = None
 
 
 class DetectionResultStore:
@@ -114,12 +135,14 @@ class DetectionWorker:
         detector: ObjectDetector,
         config: DetectionConfig,
         results: DetectionResultStore | None = None,
+        face_recognizer: FaceRecognizer | None = None,
     ) -> None:
         self.camera_name = camera_name
         self.frames = frames
         self.detector = detector
         self.config = config
         self.results = results if results is not None else DetectionResultStore()
+        self.face_recognizer = face_recognizer
 
         self._thread: threading.Thread | None = None
         self._stop_event = threading.Event()
@@ -188,6 +211,26 @@ class DetectionWorker:
 
         with self._lock:
             self._stats = replace(self._stats, model_loaded=True)
+
+        if self.face_recognizer is not None:
+            try:
+                self.face_recognizer.load()
+                with self._lock:
+                    self._stats = replace(self._stats, faces_enabled=True)
+                logger.info(
+                    "[%s] Arcfelismerés bekapcsolva (ismert arcok: %s).",
+                    self.camera_name,
+                    ", ".join(self.face_recognizer.known_names) or "még nincs",
+                )
+            except FaceModelError as error:
+                # Az objektumfelismerés ettől még mehet tovább.
+                logger.error("[%s] Az arcfelismerés nem indul: %s", self.camera_name, error)
+                self.face_recognizer = None
+                with self._lock:
+                    self._stats = replace(
+                        self._stats, faces_enabled=False, last_face_error=str(error)
+                    )
+
         logger.info("[%s] Detektálás elindult.", self.camera_name)
 
         received = 0
@@ -225,6 +268,7 @@ class DetectionWorker:
             self._stop_event.wait(_ERROR_BACKOFF)
             return
 
+        faces = self._recognize_faces(frame, detections)
         duration_ms = (time.perf_counter() - started) * 1000
         self.results.publish(
             DetectionResult(
@@ -233,11 +277,13 @@ class DetectionWorker:
                 frame_index=frame.index,
                 frame_timestamp=frame.timestamp,
                 duration_ms=duration_ms,
+                faces=tuple(faces),
             )
         )
 
         with self._lock:
             processed = self._stats.frames_processed + 1
+            known = sum(1 for face in faces if face.is_known)
             # futó átlag, hogy egyetlen kiugró érték se torzítsa
             average = self._stats.average_ms + (duration_ms - self._stats.average_ms) / processed
             self._stats = replace(
@@ -246,4 +292,36 @@ class DetectionWorker:
                 detections_found=self._stats.detections_found + len(detections),
                 average_ms=average,
                 last_error=None,
+                faces_found=self._stats.faces_found + len(faces),
+                known_faces=self._stats.known_faces + known,
+                unknown_faces=self._stats.unknown_faces + (len(faces) - known),
             )
+
+    def _recognize_faces(self, frame: Frame, detections: list[Detection]) -> list[FaceMatch]:
+        """Arcfelismerés a "person" találatok kivágásain.
+
+        Ugyanabban a szálban fut, mint az objektumfelismerés: az arcokhoz
+        előbb tudni kell, hol vannak az emberek. A kamerák így is függetlenek
+        maradnak egymástól, mert szálanként egy kamerát szolgálunk ki.
+        """
+        if self.face_recognizer is None:
+            return []
+        person_boxes = [d.bbox for d in detections if d.category == "person"]
+        if not person_boxes:
+            return []
+
+        try:
+            faces = self.face_recognizer.recognize(frame.image, person_boxes, self.camera_name)
+        except FaceModelError as error:
+            logger.error("[%s] Arcfelismerési hiba: %s", self.camera_name, error)
+            with self._lock:
+                self._stats = replace(self._stats, last_face_error=str(error))
+            return []
+
+        for face in faces:
+            if face.is_known:
+                logger.debug(
+                    "[%s] Ismert arc a képen: %s (%d%%)",
+                    self.camera_name, face.person_name, face.percent,
+                )
+        return faces

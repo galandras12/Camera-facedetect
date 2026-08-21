@@ -254,3 +254,135 @@ class TestPipeline:
 
         with pytest.raises(KeyError, match="Nincs detektáló worker"):
             pipeline.worker("nincs")
+
+
+# ---------------------------------------------------------------------------
+# Arcfelismerés a workerben (5. fázis)
+# ---------------------------------------------------------------------------
+class FakeRecognizer:
+    """Arcfelismerő helyettesítő: rögzített találatokat ad vissza."""
+
+    def __init__(self, faces=None, fail_load: bool = False, fail_recognize: bool = False) -> None:
+        self._faces = faces or []
+        self.fail_load = fail_load
+        self.fail_recognize = fail_recognize
+        self.calls: list[list] = []
+        self.known_names: list[str] = ["Anna"]
+        self.is_loaded = False
+
+    def load(self):
+        from detection.face_embedder import FaceModelError
+
+        if self.fail_load:
+            raise FaceModelError("nincs meg az arcmodell")
+        self.is_loaded = True
+        return self
+
+    def recognize(self, image, person_boxes, camera_name=""):
+        from detection.face_embedder import FaceModelError
+
+        self.calls.append(list(person_boxes))
+        if self.fail_recognize:
+            raise FaceModelError("elszállt az arcfelismerés")
+        return list(self._faces)
+
+
+def person_detector(config: DetectionConfig) -> ObjectDetector:
+    """Detektor, ami mindig egy személyt talál."""
+    from tests.conftest import FakeBox
+
+    return ObjectDetector(config, model=FakeYolo([FakeBox(0, 0.95, (50, 40, 150, 300))]))
+
+
+class TestWorkerFaces:
+    def test_faces_are_searched_on_person_boxes(self, detection_config):
+        from detection.face_recognizer import FaceMatch
+
+        recognizer = FakeRecognizer([FaceMatch((10, 10, 40, 40), 0.9, "Anna", 0.8)])
+        frames: "queue.Queue[Frame]" = queue.Queue()
+        worker = DetectionWorker(
+            "teszt", frames, person_detector(detection_config), detection_config,
+            face_recognizer=recognizer,
+        ).start()
+        try:
+            frames.put(make_frame())
+            assert wait_until(lambda: worker.latest() is not None)
+
+            result = worker.latest()
+            assert recognizer.calls == [[(50, 40, 150, 300)]]
+            assert [face.person_name for face in result.faces] == ["Anna"]
+            assert result.known_names == ["Anna"]
+            assert worker.stats.known_faces == 1
+            assert worker.stats.faces_enabled
+        finally:
+            worker.stop()
+
+    def test_without_person_detections_no_face_search(self, detection_config):
+        from tests.conftest import FakeBox
+
+        recognizer = FakeRecognizer()
+        detector = ObjectDetector(detection_config, model=FakeYolo([FakeBox(2, 0.9, (0, 0, 50, 50))]))
+        frames: "queue.Queue[Frame]" = queue.Queue()
+        worker = DetectionWorker(
+            "teszt", frames, detector, detection_config, face_recognizer=recognizer
+        ).start()
+        try:
+            frames.put(make_frame())
+            assert wait_until(lambda: worker.latest() is not None)
+
+            assert recognizer.calls == []
+            assert worker.latest().faces == ()
+        finally:
+            worker.stop()
+
+    def test_face_model_failure_keeps_object_detection_running(self, detection_config):
+        recognizer = FakeRecognizer(fail_load=True)
+        frames: "queue.Queue[Frame]" = queue.Queue()
+        worker = DetectionWorker(
+            "teszt", frames, person_detector(detection_config), detection_config,
+            face_recognizer=recognizer,
+        ).start()
+        try:
+            frames.put(make_frame())
+            assert wait_until(lambda: worker.latest() is not None)
+
+            assert worker.stats.faces_enabled is False
+            assert "nincs meg az arcmodell" in worker.stats.last_face_error
+            assert worker.latest().detections, "az objektumfelismerés fut tovább"
+        finally:
+            worker.stop()
+
+    def test_face_error_is_recorded_but_detection_survives(self, detection_config):
+        recognizer = FakeRecognizer(fail_recognize=True)
+        frames: "queue.Queue[Frame]" = queue.Queue()
+        worker = DetectionWorker(
+            "teszt", frames, person_detector(detection_config), detection_config,
+            face_recognizer=recognizer,
+        ).start()
+        try:
+            frames.put(make_frame())
+            assert wait_until(lambda: worker.stats.last_face_error is not None)
+
+            assert worker.is_running
+            assert worker.latest().faces == ()
+        finally:
+            worker.stop()
+
+    def test_unknown_faces_are_counted(self, detection_config):
+        from detection.face_recognizer import FaceMatch
+
+        recognizer = FakeRecognizer([FaceMatch((10, 10, 40, 40), 0.9, None, 0.1)])
+        frames: "queue.Queue[Frame]" = queue.Queue()
+        worker = DetectionWorker(
+            "teszt", frames, person_detector(detection_config), detection_config,
+            face_recognizer=recognizer,
+        ).start()
+        try:
+            frames.put(make_frame())
+            assert wait_until(lambda: worker.latest() is not None)
+
+            assert worker.latest().unknown_faces == 1
+            assert worker.stats.unknown_faces == 1
+            assert worker.stats.known_faces == 0
+        finally:
+            worker.stop()

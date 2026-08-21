@@ -7,8 +7,10 @@ fastapi==0.115.0              # webes felület
 uvicorn[standard]==0.30.6     # ASGI szerver
 jinja2==3.1.4                 # HTML sablonok
 
-# --- 4. fázis: objektumfelismerés ------------------------------------------
-ultralytics==8.4.126          # YOLOv8 (a torch-ot is felhúzza)
+# --- Felismerés ------------------------------------------------------------
+ultralytics==8.4.126          # YOLOv8 objektumfelismerés (a torch-ot is felhúzza)
+insightface==1.0.1            # ArcFace arcfelismerés
+onnxruntime==1.29.0           # az insightface futtatókörnyezete (CPU)
 
 # --- Előre ismert függőség a következő fázisokhoz --------------------------
 SQLAlchemy==2.0.35            # adatmodellek (adattárolási fázis)
@@ -17,9 +19,9 @@ SQLAlchemy==2.0.35            # adatmodellek (adattárolási fázis)
 pytest==8.3.3
 httpx==0.27.2                 # a FastAPI TestClient és a végpont tesztek függősége
 
-# Az arcfelismerő csomag (insightface / face_recognition) a következő
-# fázisban kerül ide.
-
 # Megjegyzés: az ultralytics a PyTorch-ot is telepíti. Ha csak CPU-n futtatod
 # és kisebb telepítést szeretnél, előbb a CPU-s torch-ot érdemes feltenni:
 #   pip install torch torchvision --index-url https://download.pytorch.org/whl/cpu
+#
+# GPU-s gépen az onnxruntime helyett az onnxruntime-gpu csomag telepíthető,
+# és a config.yaml-ben a faces.device értékét "cuda"-ra kell állítani.

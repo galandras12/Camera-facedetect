@@ -9,8 +9,9 @@ starting the web interface. Estimated time: 15–20 minutes.
 
 - **Python 3.11 or newer** (`python3 --version`)
 - One or more **TAPO IP cameras** on the same local network
-- About 1.5 GB of free disk space (OpenCV, FastAPI and PyTorch for YOLOv8)
-- Internet access on first run: the `yolov8n.pt` weights are downloaded once
+- About 2 GB of free disk space (OpenCV, FastAPI, PyTorch, InsightFace)
+- Internet access on first run: the `yolov8n.pt` weights and the InsightFace
+  model pack are downloaded once
 - Linux, macOS or Windows
 
 ## 2. Prepare the camera
@@ -50,8 +51,8 @@ source .venv/bin/activate          # Windows: .venv\Scripts\activate
 pip install -r requirements.txt
 ```
 
-The installation pulls in OpenCV, FastAPI, uvicorn, ultralytics (YOLOv8) and
-their dependencies.
+The installation pulls in OpenCV, FastAPI, uvicorn, ultralytics (YOLOv8),
+insightface (face recognition) and their dependencies.
 
 **Smaller install on a CPU-only machine.** `ultralytics` depends on PyTorch,
 whose default wheels include CUDA support and are large. If you have no GPU,
@@ -151,7 +152,48 @@ roughly 150–250 ms with `yolov8n`. If the machine cannot keep up, raise
 live picture — it runs on separate threads — so the stream stays smooth even
 when the model lags behind.
 
-## 7. Verify the setup
+## 7. Set up face recognition
+
+The `faces` section of `config.yaml` controls recognition and saving:
+
+```yaml
+faces:
+  enabled: true
+  model_pack: "buffalo_s"           # buffalo_s = faster, buffalo_l = more accurate
+  device: "cpu"
+  det_size: 320                     # face detector input size (smaller = faster)
+  match_threshold: 0.45             # cosine similarity above this = known person
+  min_face_size: 40                 # faces smaller than this (pixels) are skipped
+  save_unknown: true
+  unknown_save_interval_seconds: 30 # rate limit for unknown snapshots, per camera
+  known_save_interval_minutes: 60   # one fresh photo per known person per hour
+  known_color: "#00E676"
+  unknown_color: "#FF5252"
+```
+
+### Registering a known person
+
+```bash
+python register_face.py --name "Anna" anna1.jpg anna2.jpg
+python register_face.py --list        # who is registered
+python register_face.py --remove "Anna"
+python register_face.py --rebuild     # rebuild the embedding cache
+```
+
+The photos are copied into `faces/known/Anna/` and become that person's
+reference images. Two or three photos taken from different angles work much
+better than a single one. The tool checks that a face is actually detectable in
+each photo and refuses the ones where it is not.
+
+**Do not crop the reference photo tightly around the face.** The detector needs
+some context around it; a tightly cropped face is often not detected at all.
+Leave the shoulders and some background in the frame.
+
+Snapshots taken during operation are stored in `faces/known/<Name>/seen/` and
+are deliberately *not* used as references, so a bad frame can never spoil
+recognition.
+
+## 8. Verify the setup
 
 Check the configuration without touching the cameras:
 
@@ -170,6 +212,15 @@ And the detection model (this downloads the weights on first run):
 ```bash
 python main.py --check-model
 ```
+
+And face recognition:
+
+```bash
+python main.py --check-faces
+```
+
+It loads the face model and lists the registered people with the number of
+reference photos each has.
 
 Expected output:
 
@@ -191,7 +242,7 @@ Kamera teszt: 2/2 sikeres.
 
 The exit code is `0` when every camera answers, `1` if any of them fails.
 
-## 8. Start the server
+## 9. Start the server
 
 ```bash
 python main.py
@@ -235,8 +286,9 @@ Alternatively set `web.host: "0.0.0.0"` in `config.yaml` permanently.
 | `--check` | load and validate the configuration, then exit |
 | `--check-cameras` | test every enabled camera connection, then exit |
 | `--check-model` | load the YOLO model, list the watched classes, then exit |
+| `--check-faces` | load the face model and the known faces, then exit |
 
-## 9. Running the tests
+## 10. Running the tests
 
 ```bash
 python -m pytest tests -q
@@ -261,5 +313,24 @@ an extra suite runs the real model on a sample photo.
 | No boxes on the picture | check `/health`: is `model_loaded` true and `frames_processed` growing? Is the object in the `classes` list? Is the confidence above the threshold? |
 | Detection lags behind | raise `frame_sample_rate`, lower `capture.resize_width`, or shorten the `classes` list |
 | Too many false boxes | raise the category threshold or add a `class_confidence` override |
+| A known person is not recognised | add more reference photos from different angles, or lower `faces.match_threshold` slightly (e.g. 0.40) |
+| Two different people are mixed up | raise `faces.match_threshold` (e.g. 0.50) and make sure each reference folder holds only that person |
+| No faces are found at all | the face may be too small: lower `faces.min_face_size`, raise `faces.det_size`, or move the camera closer |
+| `faces/unknown/` fills up quickly | raise `faces.unknown_save_interval_seconds`, or register the recurring visitors |
+
+### Checking the saved files and recognition accuracy
+
+```bash
+ls -lt faces/unknown/ | head           # newest unknown faces
+ls -lt "faces/known/Anna/seen/" | head # fresh snapshots of a known person
+grep "Ismert arc" logs/surveillance.log | tail    # recognitions with percentages
+grep "Ismeretlen arc" logs/surveillance.log | tail
+curl -s localhost:8000/health | python3 -m json.tool
+```
+
+The `/health` response reports per camera which names are currently visible,
+how many unknown faces there are, and how many frames the detector processed.
+Every recognition is logged with a similarity percentage — that is the number
+to watch when tuning `match_threshold`.
 
 Logs are written to `logs/surveillance.log` (rotated) and to the console.

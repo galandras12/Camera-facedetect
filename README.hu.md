@@ -9,8 +9,8 @@ Angol változat: [README.md](README.md) ·
 Telepítési útmutató: [INSTRUCTION.hu.md](INSTRUCTION.hu.md) ·
 Változásnapló: [CHANGELOG.hu.md](CHANGELOG.hu.md)
 
-A rendszer 7 fázisban épül fel. **Jelenlegi állapot: a 4. fázis kész —
-több kamera élő képe YOLOv8 objektumfelismeréssel.**
+A rendszer 7 fázisban épül fel. **Jelenlegi állapot: az 5. fázis kész —
+több kamera YOLOv8 objektumfelismeréssel és arcfelismeréssel.**
 
 ## Mit tud most
 
@@ -50,7 +50,25 @@ több kamera élő képe YOLOv8 objektumfelismeréssel.**
 - Az elavult találatokat nem rajzoljuk ki: ha a detektálás megáll, a keretek
   eltűnnek, nem vezetik félre a nézőt
 
-**Webes felület (2–4. fázis)**
+**Arcfelismerés (5. fázis)**
+- Az arcokat csak a YOLO által talált `person` dobozokban keressük, ráhagyásos
+  kivágáson — kevesebb átnézendő képpont, és az arc arányaiban nagyobb, ami
+  pontosabb embeddinget ad
+- InsightFace (ArcFace, 512 dimenziós embedding) ONNX Runtime-on; alapból
+  `buffalo_s`, nagyobb pontossághoz `buffalo_l`
+- Az ismert személyek a `faces/known/<Név>/` mappában laknak; az embeddingek
+  induláskor készülnek, és egy `.pkl` cache-be kerülnek, ami automatikusan
+  újraépül, ha a mappa vagy a modell változik
+- Az ismert arcot néven naplózzuk, és csak ritkán (alapból óránként) mentünk
+  róla friss képet a `faces/known/<Név>/seen/` almappába — a pillanatkép soha
+  nem válik referencia fotóvá
+- Az ismeretlen arc a `faces/unknown/` mappába kerül `időbélyeg_kamera.jpg`
+  néven, ritkítva, hogy egy látogatóból ne legyen több száz fájl
+- Az átfedő person dobozokban kétszer megtalált arc deduplikálva van
+- A `register_face.py` parancssorból vesz fel valakit, és ellenőrzi, hogy
+  tényleg van-e arc a képen
+
+**Webes felület (2–5. fázis)**
 - FastAPI szerver, kameránként MJPEG végponttal: `/stream/{camera_id}`
 - Reszponzív CSS grid: kameránként egy csempe, kameranévvel, leírással és
   élő állapotjelzővel
@@ -58,11 +76,14 @@ több kamera élő képe YOLOv8 objektumfelismeréssel.**
   képkockaszám, újracsatlakozások, utolsó hiba), valamint a kameránkénti
   detektálási állapotot (betöltött modell, feldolgozott képkockák, átlagos
   inferencia idő, talált objektumok)
-- Minden csempén ott van, hogy éppen mit lát az adott kamera
+- Minden csempén ott van, hogy éppen mit lát az adott kamera, és kiket ismert
+  fel (zöld), illetve hány ismeretlen arcot lát (piros)
+- Az arckeretek a streamre rajzolódnak: zöld a névvel az ismert személynél,
+  piros „ismeretlen" felirattal az ismeretlennél
 - Ha egy kamera nem elérhető, a stream nem törik meg: „nincs kép" táblát küld
 
-**Ami még nincs kész:** arcfelismerés, adatbázis réteg és eseménytárolás.
-Ezek a modulok dokumentált interfész vázlatként léteznek.
+**Ami még nincs kész:** adatbázis réteg és eseménytárolás. Ezek a modulok
+dokumentált interfész vázlatként léteznek.
 
 ## Gyors indulás
 
@@ -72,6 +93,8 @@ pip install -r requirements.txt
 cp .env.example .env             # töltsd ki a kamera IP-t, felhasználót, jelszót
 python main.py --check-cameras   # kamerák elérhetőségének ellenőrzése
 python main.py --check-model     # a YOLO modell betöltésének ellenőrzése
+python main.py --check-faces     # az arcmodell és az ismert arcok ellenőrzése
+python register_face.py --name "Anna" anna.jpg   # ismert arc regisztrálása
 python main.py                   # webszerver indítása
 ```
 
@@ -92,14 +115,14 @@ Ezután nyisd meg: <http://localhost:8000/>. Részletek:
 capture/     kamerastreamek: CameraStream, CameraManager, FrameStore
 core/        konfiguráció betöltés, naplózás
 web/         FastAPI app, MJPEG streamelés, templates, static
-detection/   YOLOv8 detektor, detektáló workerek, kirajzolás
-             (az arcfelismerés még interfész vázlat)
+detection/   YOLOv8 detektor, arcfelismerés, workerek, kirajzolás
 storage/     DB modellek, fájlmentés       (interfész vázlat)
 faces/       mentett arcok (known/unknown)
 events/      mentett esemény-képek
 tests/       automata tesztek
 config.yaml  konfiguráció
 main.py      belépési pont
+register_face.py  parancssori eszköz az ismert arcokhoz
 ```
 
 ## Tervezési döntések
@@ -123,7 +146,24 @@ képkockát — így egy lassú modell sem torlaszolja el a feldolgozást.
 **Miért kameránként külön modell példány?** Az ultralytics `predict` hívása nem
 szálbiztos, tehát közös példánynál zárral kellene sorosítani — pont ez tenné
 függővé egymástól a kamerákat. A `yolov8n` súlyfájl néhány MB, így a
-kameránkénti külön példány olcsó ár a függetlenségért.
+kameránkénti külön példány olcsó ár a függetlenségért. Ugyanez igaz az
+arcmodellre is; az ismert arcok adatbázisa és a mentést ritkító számláló
+viszont közös, így a referenciák egyszer töltődnek be, és az „óránként egy
+kép" szabály az egész rendszerre érvényes.
+
+**Miért InsightFace és nem a dlib alapú `face_recognition`?** Három ok,
+fontossági sorrendben:
+1. *Pontosság élesben.* Az ArcFace embeddingek (512 dimenzió) lényegesen jobban
+   bírják az oldalról, ellenfényben vagy félig elfordulva látott arcokat —
+   márpedig egy megfigyelő kamera pont ilyeneket lát. A dlib 128 dimenziós
+   modellje jó frontális portrékra, de azon kívül gyorsan romlik.
+2. *CPU sebesség.* Az InsightFace ONNX Runtime-on fut, ami CPU-ra optimalizált:
+   a `buffalo_s` csomag ezen a gépen ~290 ms egy teljes 640×640-es képkockán, és
+   sokkal kevesebb a személy kivágásokon, amiket ténylegesen kap. A dlib CNN
+   detektora CPU-n nagyságrenddel lassabb, a gyors HOG detektora pedig épp a
+   nem frontális arcokat hagyja ki.
+3. *Telepítés.* Az InsightFace + onnxruntime sima pip telepítés. A dlib-hez
+   fordító kell, ami Windowson rendszeresen elakasztja a beüzemelést.
 
 ## Tesztek
 
@@ -131,11 +171,11 @@ kameránkénti külön példány olcsó ár a függetlenségért.
 python -m pytest tests -q
 ```
 
-157 teszt, valódi kamera és modell letöltése nélkül: a tesztek generált
-videófájlt használnak kameraforrásként és hamis YOLO modellt, a HTTP
-végpontokat pedig igazi uvicorn szerveren keresztül próbálják ki. Ha a
-`yolov8n.pt` elérhető helyben, egy külön tesztkészlet a valódi modellt is
-lefuttatja egy mintaképen.
+222 teszt, valódi kamera és modell letöltése nélkül: a tesztek generált
+videófájlt használnak kameraforrásként, valamint hamis YOLO és arcmodellt, a
+HTTP végpontokat pedig igazi uvicorn szerveren keresztül próbálják ki. Ha a
+`yolov8n.pt` vagy az InsightFace modellcsomag elérhető helyben, külön
+tesztkészletek a valódi modelleket is lefuttatják mintaképeken.
 
 ## Fázisok
 
@@ -145,6 +185,6 @@ lefuttatja egy mintaképen.
 | 2 | Egy kamera élő képe weben (RTSP → MJPEG) | ✅ kész |
 | 3 | Több kamera párhuzamosan, rácsos nézet, rendezett leállás | ✅ kész |
 | 4 | YOLOv8 objektum-, állat- és személyfelismerés | ✅ kész |
-| 5 | Arcfelismerés és arcmentés (known / unknown) | tervezett |
+| 5 | Arcfelismerés és arcmentés (known / unknown) | ✅ kész |
 | 6 | SQLite + SQLAlchemy, esemény- és fájlmentés | tervezett |
 | 7 | Finomhangolás, értesítések, üzemeltetés | tervezett |

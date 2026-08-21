@@ -1,9 +1,9 @@
 """A még meg nem valósított rétegek stubjainak tesztjei.
 
-A 4. fázis után a capture, az objektumfelismerés és a webes réteg működik;
-az arcfelismerés és az adattárolás (storage) továbbra is csak interfész
-vázlat. Itt azt ellenőrizzük, hogy a vázuk konzisztens, és a hívásuk
-egyértelmű ``NotImplementedError``-t ad, nem véletlen hibát.
+Az 5. fázis után a capture, a felismerés (objektum és arc) és a webes réteg
+működik; az adattárolás (storage) továbbra is csak interfész vázlat. Itt azt
+ellenőrizzük, hogy a vázuk konzisztens, és a hívásuk egyértelmű
+``NotImplementedError``-t ad, nem véletlen hibát.
 """
 
 from __future__ import annotations
@@ -11,14 +11,11 @@ from __future__ import annotations
 import pytest
 
 from core.config import DetectionConfig, StorageConfig
-from detection import FaceRecognizer
 from storage import Database, FileStore
 
 @pytest.mark.parametrize(
     "call",
     [
-        lambda: FaceRecognizer(DetectionConfig(), StorageConfig()).load(),
-        lambda: FaceRecognizer(DetectionConfig(), StorageConfig()).recognize(None),
         lambda: Database(StorageConfig()).connect(),
         lambda: Database(StorageConfig()).create_schema(),
         lambda: FileStore(StorageConfig()).save_event_image("bejarat", None, None),

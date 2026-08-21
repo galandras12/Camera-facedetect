@@ -9,8 +9,8 @@ Hungarian version: [README.hu.md](README.hu.md) ·
 Setup guide: [INSTRUCTION.md](INSTRUCTION.md) ·
 Change history: [CHANGELOG.md](CHANGELOG.md)
 
-The system is built in 7 phases. **Current state: phase 4 complete —
-multiple cameras streaming live with YOLOv8 object detection.**
+The system is built in 7 phases. **Current state: phase 5 complete —
+multiple cameras with YOLOv8 detection and face recognition.**
 
 ## What works today
 
@@ -50,19 +50,40 @@ multiple cameras streaming live with YOLOv8 object detection.**
 - Stale results are not drawn: if detection stops, the boxes disappear instead
   of misleading the viewer
 
-**Web interface (phases 2–4)**
+**Face recognition (phase 5)**
+- Faces are searched only inside the `person` boxes YOLO found, on a cropped
+  region with margin — fewer pixels to scan, and the face is proportionally
+  larger, which makes the embedding more accurate
+- InsightFace (ArcFace, 512-d embeddings) via ONNX Runtime; `buffalo_s` by
+  default, `buffalo_l` for higher accuracy
+- Known people live in `faces/known/<Name>/`; embeddings are built at startup
+  and cached in a `.pkl` that rebuilds automatically when the folder or the
+  model changes
+- A known face is logged by name and only occasionally re-saved (once an hour
+  by default) into `faces/known/<Name>/seen/` — a snapshot never becomes a
+  reference photo
+- An unknown face is saved to `faces/unknown/` as `timestamp_camera.jpg`,
+  rate-limited so one visitor does not produce hundreds of files
+- The same face found through overlapping person boxes is deduplicated
+- `register_face.py` adds someone from the command line, verifying that the
+  photo really contains a face
+
+**Web interface (phases 2–5)**
 - FastAPI server with an MJPEG endpoint per camera: `/stream/{camera_id}`
 - Responsive CSS grid: one tile per camera, labelled with the camera name,
   description and a live status badge
 - `/health` returns the state of every camera as JSON (connected, FPS,
   frames received, reconnects, last error) plus per-camera detection status
   (model loaded, frames processed, average inference time, objects found)
-- Each tile lists the objects currently detected on that camera
+- Each tile lists the objects currently detected on that camera, and the
+  recognised names (green) or unknown faces (red)
+- Face boxes are drawn on the stream: green with the name for a known person,
+  red with "ismeretlen" for an unknown one
 - When a camera is unavailable the stream keeps running and shows a
   "no signal" placeholder instead of breaking the page
 
-**Not implemented yet:** face recognition, the database layer and event
-storage. Those modules exist as documented interface stubs.
+**Not implemented yet:** the database layer and event storage. Those modules
+exist as documented interface stubs.
 
 ## Quick start
 
@@ -72,6 +93,8 @@ pip install -r requirements.txt
 cp .env.example .env          # fill in camera host, user and password
 python main.py --check-cameras   # verify the cameras are reachable
 python main.py --check-model     # verify the YOLO model loads
+python main.py --check-faces     # verify the face model and known people
+python register_face.py --name "Anna" anna.jpg   # register a known face
 python main.py                   # start the web server
 ```
 
@@ -92,14 +115,14 @@ Then open <http://localhost:8000/>. Full details in
 capture/     camera streams: CameraStream, CameraManager, FrameStore
 core/        configuration loading, logging
 web/         FastAPI app, MJPEG streaming, templates, static files
-detection/   YOLOv8 detector, detection workers, drawing
-             (face recognition is still an interface stub)
+detection/   YOLOv8 detector, face recognition, workers, drawing
 storage/     DB models, file storage        (interface stub)
 faces/       saved faces (known/unknown)
 events/      saved event images
 tests/       automated tests
 config.yaml  configuration
 main.py      entry point
+register_face.py  CLI for managing known faces
 ```
 
 ## Design notes
@@ -122,7 +145,23 @@ model never backs up the pipeline.
 **Why a separate model instance per camera?** Ultralytics' `predict` is not
 thread-safe, so a shared instance would need a lock — which is exactly what
 would make one camera wait for another. The `yolov8n` weights are a few
-megabytes, so a per-camera instance is a cheap price for independence.
+megabytes, so a per-camera instance is a cheap price for independence. The same
+applies to the face model; the known-face database and the save throttle are
+shared, so references load once and the "one photo per hour" rule is global.
+
+**Why InsightFace and not the dlib-based `face_recognition`?** Three reasons,
+in order of weight:
+1. *Accuracy in the field.* ArcFace embeddings (512-d) hold up far better on
+   the angled, backlit, partially turned faces a surveillance camera actually
+   sees. dlib's 128-d model is fine for frontal portraits and degrades quickly
+   outside them.
+2. *CPU speed.* InsightFace runs on ONNX Runtime, which is CPU-optimised: the
+   `buffalo_s` pack takes ~290 ms on a full 640×640 frame on this machine, and
+   much less on the person crops we actually feed it. dlib's CNN detector is an
+   order of magnitude slower on CPU, and its fast HOG detector misses exactly
+   the non-frontal faces that matter.
+3. *Installation.* InsightFace + onnxruntime is a plain pip install. dlib needs
+   a compiler, which regularly derails setup on Windows.
 
 ## Tests
 
@@ -130,10 +169,11 @@ megabytes, so a per-camera instance is a cheap price for independence.
 python -m pytest tests -q
 ```
 
-157 tests, no camera hardware and no model download required: the suite
-generates a video file as a camera source and uses a fake YOLO model, and
-exercises the HTTP endpoints against a real uvicorn server. If `yolov8n.pt` is
-present locally, an extra suite runs the real model on a sample photo.
+222 tests, no camera hardware and no model download required: the suite
+generates a video file as a camera source and uses fake YOLO and face models,
+and exercises the HTTP endpoints against a real uvicorn server. If `yolov8n.pt`
+or the InsightFace model pack is present locally, extra suites run the real
+models on sample photos.
 
 ## Phases
 
@@ -143,6 +183,6 @@ present locally, an extra suite runs the real model on a sample photo.
 | 2 | One camera live on the web (RTSP → MJPEG) | ✅ done |
 | 3 | Multiple cameras in parallel, grid view, graceful shutdown | ✅ done |
 | 4 | YOLOv8 object, animal and person detection | ✅ done |
-| 5 | Face recognition and face capture (known / unknown) | planned |
+| 5 | Face recognition and face capture (known / unknown) | ✅ done |
 | 6 | SQLite + SQLAlchemy, event and file storage | planned |
 | 7 | Tuning, notifications, operations | planned |

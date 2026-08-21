@@ -12,13 +12,16 @@ import time
 from typing import Callable, Iterable
 
 from capture.frame_store import FrameStore
-from core.config import DetectionConfig
+from core.config import AppConfig, DetectionConfig, FaceConfig, StorageConfig
+from detection.face_db import KnownFaceDatabase
+from detection.face_recognizer import FaceRecognizer, FaceSaveTracker
 from detection.object_detector import ObjectDetector
 from detection.worker import DetectionResult, DetectionResultStore, DetectionStats, DetectionWorker
 
 logger = logging.getLogger(__name__)
 
 DetectorFactory = Callable[[DetectionConfig], ObjectDetector]
+RecognizerFactory = Callable[[], FaceRecognizer]
 
 
 def default_detector_factory(config: DetectionConfig) -> ObjectDetector:
@@ -35,8 +38,13 @@ class DetectionPipeline:
         camera_names: Iterable[str],
         frames: FrameStore,
         detector_factory: DetectorFactory = default_detector_factory,
+        faces: FaceConfig | None = None,
+        storage: StorageConfig | None = None,
+        recognizer_factory: "RecognizerFactory | None" = None,
     ) -> None:
+        """:param faces: arcfelismerés beállításai; ``None`` = nincs arcfelismerés."""
         self.config = config
+        self.faces_config = faces
         self.frames = frames
         self.results = DetectionResultStore()
         self._workers: dict[str, DetectionWorker] = {}
@@ -45,6 +53,8 @@ class DetectionPipeline:
             logger.info("A detektálás ki van kapcsolva (detection.enabled: false).")
             return
 
+        make_recognizer = recognizer_factory or self._build_recognizer_factory(faces, storage)
+
         for name in camera_names:
             self._workers[name] = DetectionWorker(
                 camera_name=name,
@@ -52,7 +62,57 @@ class DetectionPipeline:
                 detector=detector_factory(config),
                 config=config,
                 results=self.results,
+                face_recognizer=make_recognizer() if make_recognizer else None,
             )
+
+    @classmethod
+    def from_app_config(
+        cls,
+        config: AppConfig,
+        camera_names: Iterable[str],
+        frames: FrameStore,
+        detector_factory: DetectorFactory = default_detector_factory,
+        recognizer_factory: "RecognizerFactory | None" = None,
+    ) -> "DetectionPipeline":
+        """A teljes konfigurációból építi fel a pipeline-t."""
+        return cls(
+            config.detection,
+            camera_names,
+            frames,
+            detector_factory=detector_factory,
+            faces=config.faces,
+            storage=config.storage,
+            recognizer_factory=recognizer_factory,
+        )
+
+    @staticmethod
+    def _build_recognizer_factory(
+        faces: FaceConfig | None, storage: StorageConfig | None
+    ) -> "RecognizerFactory | None":
+        """Kameránként külön felismerő, de közös arcadatbázissal és mentéssel.
+
+        A modell példány kameránként külön (mint a YOLO-nál, a függetlenség
+        miatt), az ismert arcok adatbázisa viszont közös: elég egyszer
+        betölteni. A mentést ritkító számláló is közös, hogy az "ismert
+        arcról óránként egy kép" szabály az egész rendszerre vonatkozzon.
+        """
+        if faces is None or storage is None or not faces.enabled:
+            if faces is not None and not faces.enabled:
+                logger.info("Az arcfelismerés ki van kapcsolva (faces.enabled: false).")
+            return None
+
+        database = KnownFaceDatabase(
+            known_dir=storage.known_faces_dir,
+            cache_file=faces.cache_file,
+            model_pack=faces.model_pack,
+            match_threshold=faces.match_threshold,
+        )
+        saver = FaceSaveTracker(faces, storage)
+
+        def factory() -> FaceRecognizer:
+            return FaceRecognizer(faces, storage, database=database, saver=saver)
+
+        return factory
 
     # -- életciklus ---------------------------------------------------------
     @property
@@ -77,6 +137,11 @@ class DetectionPipeline:
             len(self._workers), ", ".join(self.names),
             self.config.model_path, ", ".join(self.config.classes),
         )
+        if self.faces_config is not None and self.faces_config.enabled:
+            logger.info(
+                "Arcfelismerés: %s modell, egyezési küszöb %.2f",
+                self.faces_config.model_pack, self.faces_config.match_threshold,
+            )
         return self
 
     def stop_all(self, timeout: float = 5.0) -> None:

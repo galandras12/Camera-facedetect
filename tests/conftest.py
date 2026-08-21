@@ -14,6 +14,7 @@ from core.config import (  # noqa: E402
     CameraConfig,
     CaptureConfig,
     DetectionConfig,
+    FaceConfig,
     StorageConfig,
     WebConfig,
 )
@@ -79,6 +80,9 @@ def app_config(video_cameras, capture_config, tmp_path) -> AppConfig:
         capture=capture_config,
         web=WebConfig(host="127.0.0.1", port=8000, stream_fps=20, jpeg_quality=70),
         detection=DetectionConfig(),
+        # Az arcfelismerés alapból kikapcsolva: a modellt igénylő teszteket
+        # külön, saját konfigurációval kapcsoljuk be.
+        faces=FaceConfig(enabled=False, cache_file=tmp_path / "faces.pkl"),
         storage=StorageConfig(
             events_dir=tmp_path / "events",
             faces_dir=tmp_path / "faces",
@@ -163,3 +167,50 @@ def detection_config() -> DetectionConfig:
         animal_confidence=0.4,
         object_confidence=0.4,
     )
+
+
+@pytest.fixture
+def face_config(tmp_path) -> FaceConfig:
+    """Arcfelismerés beállításai a tesztekhez (rövid ritkítási időkkel)."""
+    return FaceConfig(
+        enabled=True,
+        match_threshold=0.45,
+        min_face_size=10,
+        unknown_save_interval_seconds=0.1,
+        known_save_interval_minutes=0.001,
+        cache_file=tmp_path / "faces" / "known" / ".embeddings.pkl",
+    )
+
+
+@pytest.fixture
+def face_storage(tmp_path) -> StorageConfig:
+    """Mentési útvonalak a tesztekhez, ideiglenes mappákban."""
+    storage = StorageConfig(
+        events_dir=tmp_path / "events",
+        faces_dir=tmp_path / "faces",
+        known_faces_dir=tmp_path / "faces" / "known",
+        unknown_faces_dir=tmp_path / "faces" / "unknown",
+    )
+    storage.ensure_directories()
+    return storage
+
+
+class FakeFace:
+    """Az InsightFace kimenetét utánzó arc."""
+
+    def __init__(self, bbox, embedding, det_score: float = 0.9) -> None:
+        self.bbox = list(bbox)
+        self.normed_embedding = embedding
+        self.det_score = det_score
+
+
+class FakeFaceApp:
+    """Az InsightFace ``FaceAnalysis`` felületét utánzó modell."""
+
+    def __init__(self, faces: list[FakeFace] | None = None) -> None:
+        self.faces = faces if faces is not None else []
+        self.calls = 0
+
+    def get(self, image):
+        self.calls += 1
+        return list(self.faces)

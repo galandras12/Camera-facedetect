@@ -3,9 +3,77 @@
 Angol változat: [CHANGELOG.md](CHANGELOG.md)
 
 A projekt minden lényeges változása, fejlesztési fázisok szerint csoportosítva.
-A rendszer 7 fázisban épül fel; az 1–4. fázis elkészült.
+A rendszer 7 fázisban épül fel; az 1–5. fázis elkészült.
 
 ## [Kezdeti fázisok]
+
+### 5. fázis — Arcfelismerés és arcmentés
+
+**Arcfelismerés**
+- Új `InsightFaceEmbedder` az InsightFace köré (ArcFace, 512 dimenziós
+  embedding) ONNX Runtime-on; a modell lustán töltődik be, alapból `buffalo_s`
+- Új `FaceRecognizer`: az arcokat a YOLO által talált `person` dobozokban
+  keressük, ráhagyásos kivágáson, és a koordinátákat visszaszámoljuk a teljes
+  képkockára
+- Az átfedő person dobozokban kétszer megtalált arc a dobozok átfedése alapján
+  deduplikálva van, így nem dolgozzuk fel és nem mentjük el kétszer
+- A `faces.min_face_size`-nál kisebb arcokat kihagyjuk: azokból nem lesz
+  használható embedding
+- Az InsightFace-t választottuk a dlib alapú `face_recognition` helyett:
+  pontosabb a kamera által ténylegesen látott, elfordult arcokon, CPU-ra
+  optimalizált ONNX inferenciát ad, és sima pip telepítés, fordító nélkül
+
+**Ismert arcok**
+- Új `KnownFaceDatabase`: a referencia képek a `faces/known/<Név>/` mappában
+  vannak, az embeddingjeik induláskor készülnek el
+- Az embeddingek egy `.pkl` cache-be kerülnek, amit a referencia fájlokból és a
+  modell nevéből képzett ujjlenyomat azonosít — így bármelyik változásakor
+  automatikusan újraépül; a sérült cache-t is újraépítjük hiba helyett
+- Csak a névmappa közvetlen képfájljai számítanak referenciának, az almappák
+  (például a `seen/`) szándékosan kimaradnak
+- Az adatbázis és a mentést ritkító számláló közös a kamerák között, miközben
+  minden kamera saját modell példányt kap a függetlenség érdekében
+
+**Mentés**
+- Az ismeretlen arcok a `faces/unknown/` mappába kerülnek
+  `időbélyeg_kamera.jpg` néven, a `faces.unknown_save_interval_seconds`
+  szerint ritkítva
+- Az ismert arcot néven naplózzuk, és csak
+  `faces.known_save_interval_minutes` időnként (alapból óránként) mentünk róla
+  friss képet a `faces/known/<Név>/seen/` mappába, hogy a pillanatkép soha ne
+  váljon referenciává
+- Mindkét mentés kikapcsolható a konfigurációban
+
+**Parancssor**
+- Új `register_face.py`: `--name` a felvételhez, valamint `--list`,
+  `--remove` és `--rebuild`; a modellel ellenőrzi, hogy tényleg van-e arc a
+  képen, és visszautasítja a veszélyes neveket
+- A `main.py --check-faces` betölti az arcmodellt és kiírja a regisztrált
+  személyeket
+
+**Webes felület**
+- Az arckeretek a streamre rajzolódnak: zöld a névvel és az egyezés
+  százalékával az ismert személynél, piros „ismeretlen" felirattal az
+  ismeretlennél
+- A `draw_overlay()` egyetlen képmásolattal rajzolja ki az objektum- és
+  arckereteket
+- A `/health` jelenti a regisztrált személyeket, és kameránként azt is, kiket
+  lát éppen, illetve hány ismeretlen arcot
+- A csempéken zölden a felismert nevek, pirosan az ismeretlen arcok látszanak
+
+**Konfiguráció**
+- Új `faces` szekció: modellcsomag, eszköz, detektálási méret, egyezési küszöb,
+  minimális arcméret, kivágási ráhagyás, mentési szabályok, színek, cache út
+- A korábbi `detection.face_confidence` és `detection.face_match_threshold`
+  kulcsok ebbe a szekcióba kerültek át
+
+**Tesztek**
+- Összesen 222 teszt; új tesztkészletek az arcadatbázishoz (cache újraépítés,
+  sérült cache, referencia beolvasás), a felismerőhöz (koordináta
+  visszaszámolás, ritkítás, deduplikáció), a parancssori eszközhöz és a webes
+  integrációhoz — mind hamis arcmodellel
+- Külön, opcionális készlet a valódi InsightFace modellel, ha a csomag elérhető
+  helyben, benne a teljes „regisztráció után felismerés" körrel
 
 ### 4. fázis — Objektum-, személy- és állatfelismerés YOLOv8-cal
 
@@ -179,6 +247,5 @@ A rendszer 7 fázisban épül fel; az 1–4. fázis elkészült.
 
 ## [Tervezett]
 
-- 5. fázis — Arcfelismerés és arcmentés (known / unknown)
 - 6. fázis — SQLite + SQLAlchemy, esemény- és fájlmentés
 - 7. fázis — Finomhangolás, értesítések, üzemeltetés

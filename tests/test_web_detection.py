@@ -73,13 +73,19 @@ def first_stream_frame(client, camera: str = "teszt"):
 
     async def read_one() -> bytes:
         pipeline = app.state.pipeline
-        from detection import draw_detections
+        from detection import draw_overlay
 
         def overlay(image):
             result = pipeline.fresh(camera)
-            if result is None or not result.detections:
+            if result is None or (not result.detections and not result.faces):
                 return image
-            return draw_detections(image, result.detections, app.state.config.detection)
+            return draw_overlay(
+                image,
+                result.detections,
+                result.faces,
+                app.state.config.detection,
+                app.state.config.faces,
+            )
 
         async for chunk in mjpeg_frames(stream, overlay_config, overlay=overlay, max_frames=1):
             return chunk
@@ -169,3 +175,96 @@ class TestLifecycle:
         while time.time() < deadline and len(detect_threads()) > before:
             time.sleep(0.1)
         assert len(detect_threads()) == before
+
+
+# ---------------------------------------------------------------------------
+# Arcfelismerés a webes rétegben (5. fázis)
+# ---------------------------------------------------------------------------
+from core.config import FaceConfig  # noqa: E402
+from detection.face_recognizer import FaceMatch  # noqa: E402
+
+GREEN = (118, 230, 0)
+
+
+class FakeFaceRecognizer:
+    """Arcfelismerő helyettesítő a webes teszteléshez."""
+
+    def __init__(self, matches) -> None:
+        self.matches = matches
+        self.known_names = ["Anna"]
+        self.is_loaded = False
+
+    def load(self):
+        self.is_loaded = True
+        return self
+
+    def recognize(self, image, person_boxes, camera_name=""):
+        return list(self.matches)
+
+
+def with_faces(config, matches, **overrides):
+    """Konfiguráció bekapcsolt arcfelismeréssel."""
+    config = with_detection(config)
+    faces = FaceConfig(**{**vars(config.faces), "enabled": True, **overrides})
+    return type(config)(**{**vars(config), "faces": faces})
+
+
+def face_factory(matches):
+    return lambda: FakeFaceRecognizer(matches)
+
+
+def near_color(image, color, tolerance: int = 40) -> int:
+    difference = np.abs(image.astype(int) - np.array(color, dtype=int))
+    return int(np.count_nonzero(np.all(difference <= tolerance, axis=-1)))
+
+
+class TestFacesInHealth:
+    def test_known_face_is_reported(self, app_config):
+        matches = [FaceMatch((60, 50, 160, 170), 0.95, "Anna", 0.83)]
+        config = with_faces(app_config, matches)
+
+        with TestClient(
+            create_app(config, detector_factory=fake_factory, recognizer_factory=face_factory(matches))
+        ) as client:
+            status = wait_for_detection(client)
+            body = client.get("/health").json()
+
+            assert body["faces_enabled"] is True
+            assert body["known_people"] == ["Anna"]
+            assert status["detection"]["faces"]["known"] == ["Anna"]
+            assert status["detection"]["faces"]["unknown"] == 0
+            assert status["detection"]["faces_processed"]["known"] >= 1
+
+    def test_unknown_face_is_counted(self, app_config):
+        matches = [FaceMatch((60, 50, 160, 170), 0.95, None, 0.12)]
+        config = with_faces(app_config, matches)
+
+        with TestClient(
+            create_app(config, detector_factory=fake_factory, recognizer_factory=face_factory(matches))
+        ) as client:
+            status = wait_for_detection(client)
+
+            assert status["detection"]["faces"]["unknown"] == 1
+            assert status["detection"]["faces"]["known"] == []
+
+    def test_faces_can_be_switched_off(self, app_config):
+        config = with_detection(app_config)
+
+        with TestClient(create_app(config, detector_factory=fake_factory)) as client:
+            body = client.get("/health").json()
+
+            assert body["faces_enabled"] is False
+
+
+class TestFaceOverlay:
+    def test_face_boxes_are_drawn_on_the_stream(self, app_config):
+        matches = [FaceMatch((60, 50, 160, 170), 0.95, "Anna", 0.83)]
+        config = with_faces(app_config, matches)
+
+        with TestClient(
+            create_app(config, detector_factory=fake_factory, recognizer_factory=face_factory(matches))
+        ) as client:
+            wait_for_detection(client)
+            image = first_stream_frame(client)
+
+        assert near_color(image, GREEN) > 50, "nem került arckeret a streamelt képkockára"

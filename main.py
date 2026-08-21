@@ -7,6 +7,7 @@ ami a config.yaml összes engedélyezett kamerájának élő képét kiszolgálj
     python main.py --check            # csak a konfiguráció ellenőrzése
     python main.py --check-cameras    # kamerakapcsolatok tesztelése, szerver nélkül
     python main.py --check-model      # a YOLO modell betöltésének ellenőrzése
+    python main.py --check-faces      # az arcfelismerő modell és az ismert arcok
 """
 
 from __future__ import annotations
@@ -23,7 +24,7 @@ logger = get_logger("main")
 def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
     parser = argparse.ArgumentParser(
         prog="main.py",
-        description="Otthoni kamera-megfigyelő rendszer (4. fázis: több kamera + YOLOv8 felismerés)",
+        description="Otthoni kamera-megfigyelő rendszer (5. fázis: felismerés + arcfelismerés)",
     )
     parser.add_argument("--config", default="config.yaml", help="konfigurációs fájl útvonala")
     parser.add_argument("--env", default=".env", help=".env fájl útvonala")
@@ -41,6 +42,11 @@ def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
         "--check-model",
         action="store_true",
         help="betölti a YOLO modellt és kiírja a figyelt osztályokat, majd kilép",
+    )
+    parser.add_argument(
+        "--check-faces",
+        action="store_true",
+        help="betölti az arcfelismerő modellt és az ismert arcokat, majd kilép",
     )
     parser.add_argument(
         "--check-cameras",
@@ -97,6 +103,22 @@ def log_startup_summary(config: AppConfig) -> None:
             )
     else:
         logger.info("Detektálás: kikapcsolva (detection.enabled: false)")
+
+    faces = config.faces
+    if faces.enabled:
+        logger.info(
+            "Arcfelismerés: %s (%s) | egyezési küszöb %.2f | ismeretlen mentése: %s",
+            faces.model_pack,
+            faces.device,
+            faces.match_threshold,
+            "igen" if faces.save_unknown else "nem",
+        )
+        logger.info(
+            "Arcok mappái: %s (ismert) | %s (ismeretlen)",
+            config.storage.known_faces_dir, config.storage.unknown_faces_dir,
+        )
+    else:
+        logger.info("Arcfelismerés: kikapcsolva (faces.enabled: false)")
 
     if config.log_file:
         logger.info("Napló: %s", config.log_file)
@@ -162,6 +184,38 @@ def check_model(config: AppConfig) -> int:
     return 0
 
 
+def check_faces(config: AppConfig) -> int:
+    """Betölti az arcfelismerő modellt és az ismert arcok adatbázisát."""
+    from detection.face_embedder import FaceModelError
+    from detection.face_recognizer import FaceRecognizer
+
+    if not config.faces.enabled:
+        logger.warning("Az arcfelismerés ki van kapcsolva (faces.enabled: false).")
+        return 0
+
+    logger.info("Arcfelismerő modell betöltése: %s", config.faces.model_pack)
+    recognizer = FaceRecognizer(config.faces, config.storage)
+    try:
+        recognizer.load()
+    except FaceModelError as error:
+        logger.error("SIKERTELEN - %s", error)
+        return 1
+
+    names = recognizer.known_names
+    if not names:
+        logger.warning(
+            "A modell betöltődött, de még senki nincs regisztrálva. "
+            'Felvétel: python register_face.py --name "Anna" anna.jpg'
+        )
+        return 0
+
+    for name in names:
+        count = len(recognizer.database.people.get(name, []))
+        logger.info("  %-20s %d referencia arc", name, count)
+    logger.info("SIKERES - %d ismert személy, %d arc betöltve.", len(names), recognizer.database.face_count)
+    return 0
+
+
 def serve(config: AppConfig, host: str | None, port: int | None) -> int:
     """Elindítja a webszervert az élő képpel."""
     import uvicorn
@@ -183,6 +237,10 @@ def serve(config: AppConfig, host: str | None, port: int | None) -> int:
     if config.detection.enabled:
         logger.info(
             "Felismerés: kameránként külön szálon, %s modellel", config.detection.model_path
+        )
+    if config.faces.enabled:
+        logger.info(
+            "Arcfelismerés: %s modellel, a person találatok kivágásain", config.faces.model_pack
         )
     logger.info("Leállítás: Ctrl+C (minden kamera- és detektáló szál rendezetten leáll)")
 
@@ -221,6 +279,8 @@ def main(argv: list[str] | None = None) -> int:
             return 0
         if args.check_model:
             return check_model(config)
+        if args.check_faces:
+            return check_faces(config)
         if args.check_cameras:
             return check_cameras(config)
         return serve(config, args.host, args.port)
