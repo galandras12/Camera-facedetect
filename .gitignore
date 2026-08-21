@@ -216,3 +216,12 @@ __marimo__/
 
 # Streamlit
 .streamlit/secrets.toml
+
+# Kamerarendszer: futásidőben keletkező adatok
+logs/
+snapshots/
+faces/known/*
+faces/unknown/*
+events/*
+!**/.gitkeep
+samples/
