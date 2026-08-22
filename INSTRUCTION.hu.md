@@ -297,6 +297,26 @@ Nyisd meg a böngészőben: http://localhost:8000/
 Nyisd meg a böngészőben: <http://localhost:8000/>. Leállítás `Ctrl+C`-vel —
 ilyenkor minden kameraszál rendezetten leáll.
 
+### A felület használata
+
+Az oldalnak két füle van:
+
+- **Élő kép** — kameránként egy csempe a kirajzolt keretekkel érkező MJPEG
+  streammel, alatta a felismert objektumok és nevek.
+- **Események** — az eseménynapló kártyákban. Szűrhetsz kamerára, típusra és
+  dátumra, kereshetsz személynévre, vagy a *Csak ismeretlen* gombbal az
+  ismeretlen arcokra. A kártyára kattintva nagyban nyílik a kép, az esemény
+  adataival és a hozzá tartozó arcokkal.
+
+A két nézet felett négy szám foglalja össze az állapotot: mai események, aktív
+kamerák, ismeretlen arcok az elmúlt 24 órában, ismert személyek az elmúlt 24
+órában. Ha a `web.unknown_alert_minutes` (alapból 5) percen belül ismeretlen
+arcot látott a rendszer, piros sáv jelenik meg a tetején; a *Megnézem* gomb
+egyből az adott eseményre ugrik.
+
+Az élő streamek lekapcsolódnak, amíg az események fül van nyitva, így egy
+telefonon hagyott eseménylista nem tölt tovább videót.
+
 ### Elérés más eszközről
 
 Alapból a szerver csak a saját gépről érhető el. Ha telefonról vagy másik

@@ -20,7 +20,7 @@ from datetime import datetime
 from typing import Any, Callable, Sequence
 
 from core.config import StorageConfig
-from detection.face_recognizer import FaceMatch
+from detection.face_recognizer import FaceMatch, face_crop
 from detection.object_detector import Detection
 from storage.database import Database, DatabaseError
 from storage.file_store import FileStore
@@ -139,9 +139,12 @@ class EventLogger:
                 self._mark("face", camera_name, _person_key(face), now)
 
         image_path = self._save_event_image(camera_name, image, annotate, moment, due_objects)
+        face_paths = self._save_face_images(camera_name, image, due_faces, moment)
 
         try:
-            event_ids = self._write_rows(camera_name, due_objects, due_faces, image_path, moment)
+            event_ids = self._write_rows(
+                camera_name, due_objects, due_faces, image_path, moment, face_paths
+            )
         except DatabaseError as error:
             with self._lock:
                 self._stats = EventLogStats(
@@ -212,6 +215,34 @@ class EventLogger:
         path = self.file_store.save_event_image(camera_name, annotated, moment, label)
         return str(path) if path else None
 
+    def _save_face_images(
+        self,
+        camera_name: str,
+        image: Any,
+        faces: list[FaceMatch],
+        moment: datetime,
+    ) -> dict[str, str]:
+        """Kép minden arc eseményhez, ha az arcfelismerő nem mentett egyet.
+
+        Az arcfelismerőnek saját ritkítása van (ismert arcról óránként egy
+        kép), az eseményhez viszont mindig jó, ha van mit megnézni a webes
+        felületen - ilyenkor az esemény mappájába mentünk egy kivágást.
+        """
+        paths: dict[str, str] = {}
+        if image is None or not self.config.save_event_images:
+            return paths
+
+        for face in faces:
+            key = _person_key(face)
+            if face.saved_path:
+                paths[key] = face.saved_path
+                continue
+            crop = face_crop(image, face.bbox)
+            saved = self.file_store.save_face_image(crop, key, moment, camera_name)
+            if saved:
+                paths[key] = str(saved)
+        return paths
+
     def _write_rows(
         self,
         camera_name: str,
@@ -219,6 +250,7 @@ class EventLogger:
         due_faces: list[FaceMatch],
         image_path: str | None,
         moment: datetime,
+        face_paths: dict[str, str] | None = None,
     ) -> list[int]:
         """Az események és a hozzájuk tartozó arcok beírása egy tranzakcióban."""
         with self.database.session() as session:
@@ -239,12 +271,13 @@ class EventLogger:
             for face in due_faces:
                 if parent is None:
                     break
+                key = _person_key(face)
                 session.add(
                     FaceEvent(
                         event=parent,
-                        person_name=_person_key(face),
+                        person_name=key,
                         similarity=float(face.similarity),
-                        image_path=face.saved_path,
+                        image_path=(face_paths or {}).get(key, face.saved_path),
                     )
                 )
 

@@ -294,6 +294,26 @@ Nyisd meg a böngészőben: http://localhost:8000/
 Open <http://localhost:8000/> in a browser. Stop the server with `Ctrl+C`;
 every camera thread shuts down in an orderly fashion.
 
+### Using the interface
+
+The page has two tabs:
+
+- **Élő kép (Live)** — one tile per camera with the annotated MJPEG stream, the
+  detected objects and the recognised names underneath.
+- **Események (Events)** — the event log as cards. Filter by camera, type and
+  date range, search for a person by name, or press *Csak ismeretlen* to see
+  only the unknown faces. Clicking a card opens the full image with the event's
+  details and the faces that belong to it.
+
+Above both views four numbers summarise the state: events today, active
+cameras, unknown faces in the last 24 hours and known people in the last 24
+hours. When an unknown face was seen within `web.unknown_alert_minutes`
+(5 by default) a red banner appears at the top; *Megnézem* jumps straight to
+that event.
+
+The live streams are dropped while the events tab is open, so a phone left on
+the event list does not keep downloading video.
+
 ### Access from other devices
 
 By default the server only listens on the local machine. To reach it from a

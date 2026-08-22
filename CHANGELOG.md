@@ -3,9 +3,55 @@
 Hungarian version: [CHANGELOG.hu.md](CHANGELOG.hu.md)
 
 All notable changes to this project, grouped by development phase. The
-project is built in 7 phases; phases 1–6 are complete.
+project is built in 7 phases; all of them are complete.
 
 ## [Initial phases]
+
+### Phase 7 — Finished web interface
+
+**Layout**
+- One page, two views behind tabs: the live camera grid and the event list;
+  switching tabs drops the MJPEG connections of the hidden view, so a phone
+  left on the event list stops downloading video
+- Four statistics on top: events today, active cameras, unknown faces in the
+  last 24 hours, known people in the last 24 hours
+- A red alert banner when an unknown face was seen within
+  `web.unknown_alert_minutes`, with a jump to that event and a dismiss button
+- Responsive layout: single-column grid, two-column statistics and a stacked
+  filter bar below 720 px
+- The frontend logic moved into `web/static/app.js` (plain JavaScript, no build
+  step); an inline SVG favicon replaces the 404 the browser used to log
+
+**Event list**
+- Cards with a thumbnail, camera, time, confidence and face count
+- Filters for camera, object type and date range, a person search box with
+  suggestions, and a *Csak ismeretlen* shortcut
+- Pagination with page size from `web.events_page_size`
+- Clicking a card opens the full image with the event's details and face chips
+  (green for a known name, red for an unknown face); Escape or a click outside
+  closes it
+
+**API**
+- `GET /api/stats` — the numbers behind the statistics row, including the last
+  unknown face for the alert banner
+- `GET /api/filters` — the values offered by the filter controls, including
+  cameras that have no events yet
+
+**Event log**
+- Face rows without an image from the recogniser now get a crop saved into the
+  event folder, so every face in the interface has a picture to show
+
+**Configuration**
+- New `web` keys: `events_page_size`, `unknown_alert_minutes`
+
+**Documentation**
+- `README.md` restructured around installation, configuration, running and
+  known limitations, in both languages
+
+**Tests**
+- 297 tests in total; new suites cover the statistics and filter endpoints and
+  the structure of the page (tabs, statistics, filters, alert, lightbox, mobile
+  rules)
 
 ### Phase 6 — Database and event log
 
@@ -292,4 +338,7 @@ project is built in 7 phases; phases 1–6 are complete.
 
 ## [Planned]
 
-- Phase 7 — Tuning, notifications, operations
+- GPU / Coral TPU acceleration for detection
+- Email or push notifications for unknown faces
+- Retention policy for old images and events
+- Authentication in front of the web interface

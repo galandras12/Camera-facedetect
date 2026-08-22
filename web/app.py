@@ -109,7 +109,19 @@ def create_app(
     app.state.config = config
 
     app.state.database = database
-    app.include_router(create_router(database, config.storage))
+
+    def camera_status() -> dict:
+        """A kamerák állapota a statisztikákhoz (a router ezt hívja)."""
+        manager = getattr(app.state, "manager", None)
+        if manager is None:
+            return {"active": 0, "total": len(cameras), "names": [c.name for c in cameras]}
+        return {
+            "active": sum(1 for stream in manager.streams() if stream.is_connected),
+            "total": len(manager),
+            "names": manager.names,
+        }
+
+    app.include_router(create_router(database, config.storage, camera_status))
 
     if STATIC_DIR.is_dir():
         app.mount("/static", StaticFiles(directory=str(STATIC_DIR)), name="static")
@@ -149,6 +161,8 @@ def create_app(
             "index.html",
             {
                 "app_name": config.name,
+                "events_page_size": config.web.events_page_size,
+                "unknown_alert_minutes": config.web.unknown_alert_minutes,
                 "cameras": [
                     {
                         "name": camera.name,

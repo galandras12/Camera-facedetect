@@ -80,6 +80,51 @@ class TestIndexPage:
         assert 'class="grid"' in client.get("/").text
         assert "grid-template-columns" in client.get("/static/style.css").text
 
+    def test_both_views_are_present_with_tabs(self, client):
+        """Egy oldal, két nézet: élő kép és események, fülekkel."""
+        text = client.get("/").text
+
+        assert 'data-view="live"' in text
+        assert 'data-view="events"' in text
+        assert 'id="view-live"' in text
+        assert 'id="view-events"' in text
+
+    def test_statistics_tiles_are_present(self, client):
+        text = client.get("/").text
+
+        for element_id in ("stat-events", "stat-cameras", "stat-unknown", "stat-known"):
+            assert f'id="{element_id}"' in text
+
+    def test_event_filters_and_search_are_present(self, client):
+        text = client.get("/").text
+
+        for element_id in ("filter-camera", "filter-type", "filter-from", "filter-to", "filter-person"):
+            assert f'id="{element_id}"' in text
+
+    def test_alert_banner_and_lightbox_exist(self, client):
+        text = client.get("/").text
+
+        assert 'id="alert"' in text
+        assert 'id="lightbox"' in text
+
+    def test_page_settings_are_passed_to_the_frontend(self, client, app_config):
+        text = client.get("/").text
+
+        assert f'data-events-page-size="{app_config.web.events_page_size}"' in text
+        assert f'data-unknown-alert-minutes="{app_config.web.unknown_alert_minutes}"' in text
+
+    def test_script_is_served(self, client):
+        response = client.get("/static/app.js")
+
+        assert response.status_code == 200
+        assert "loadEvents" in response.text
+
+    def test_mobile_layout_rules_exist(self, client):
+        """Telefonon is használható: van szűkebb képernyőre szabott szabály."""
+        css = client.get("/static/style.css").text
+
+        assert "@media (max-width: 720px)" in css
+
 
 class TestStreamEndpoint:
     @pytest.mark.parametrize("camera_id", ["teszt", "teszt2"])

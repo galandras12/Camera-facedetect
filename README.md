@@ -9,8 +9,8 @@ Hungarian version: [README.hu.md](README.hu.md) ·
 Setup guide: [INSTRUCTION.md](INSTRUCTION.md) ·
 Change history: [CHANGELOG.md](CHANGELOG.md)
 
-The system is built in 7 phases. **Current state: phase 6 complete —
-detection, face recognition and a searchable event log.**
+The system is built in 7 phases. **Current state: all 7 phases complete —
+live view, detection, face recognition, event log and a finished web interface.**
 
 ## What works today
 
@@ -82,7 +82,7 @@ detection, face recognition and a searchable event log.**
 - `init_db.py` creates, inspects and migrates the schema (adding new columns
   without data loss)
 
-**Web interface (phases 2–6)**
+**Web interface (phases 2–7)**
 - FastAPI server with an MJPEG endpoint per camera: `/stream/{camera_id}`
 - Responsive CSS grid: one tile per camera, labelled with the camera name,
   description and a live status badge
@@ -93,24 +93,83 @@ detection, face recognition and a searchable event log.**
   recognised names (green) or unknown faces (red)
 - Face boxes are drawn on the stream: green with the name for a known person,
   red with "ismeretlen" for an unknown one
+- Two views behind tabs on one page: the live camera grid and the event list
+- Statistics on top: events today, active cameras, unknown faces in the last 24
+  hours, known people in the last 24 hours
+- Event list as cards with thumbnails, filtered by camera, type and date range,
+  with a person search box and pagination; clicking a card opens the full image
+  with the event's details and face chips
+- A red banner appears when an unknown face was seen in the last few minutes
+- Responsive: usable on a phone, and the live streams disconnect while the
+  event tab is open so a hidden tab costs no bandwidth
 - When a camera is unavailable the stream keeps running and shows a
   "no signal" placeholder instead of breaking the page
 
-## Quick start
+## Installation
+
+Requirements: **Python 3.11+**, about 2 GB of disk space, and internet access on
+the first run (the YOLO weights and the face model pack are downloaded once).
 
 ```bash
-python3 -m venv .venv && source .venv/bin/activate
+git clone https://github.com/galandras12/Camera-facedetect.git
+cd Camera-facedetect
+
+python3 -m venv .venv
+source .venv/bin/activate          # Windows: .venv\Scripts\activate
+
 pip install -r requirements.txt
-cp .env.example .env          # fill in camera host, user and password
-python main.py --check-cameras   # verify the cameras are reachable
-python main.py --check-model     # verify the YOLO model loads
-python main.py --check-faces     # verify the face model and known people
-python register_face.py --name "Anna" anna.jpg   # register a known face
-python init_db.py --info         # inspect the event database
-python main.py                   # start the web server
 ```
 
-Then open <http://localhost:8000/>. Full details in
+On a CPU-only machine, install the smaller PyTorch build first:
+
+```bash
+pip install torch torchvision --index-url https://download.pytorch.org/whl/cpu
+pip install -r requirements.txt
+```
+
+## Configuration
+
+1. **Credentials.** `cp .env.example .env`, then fill in the camera host, user
+   and password. TAPO cameras need a *camera account* created in the TAPO app
+   (Settings → Advanced Settings → Camera Account). `.env` is git-ignored.
+2. **Cameras and behaviour.** Edit `config.yaml` — every setting lives there,
+   with comments. Each entry under `cameras` with `enabled: true` starts and
+   gets its own tile:
+
+```yaml
+cameras:
+  - name: "bejarat"
+    description: "Front door"
+    enabled: true
+    rtsp_url: "rtsp://${CAM_BEJARAT_USER}:${CAM_BEJARAT_PASS}@${CAM_BEJARAT_HOST}:554/stream1"
+
+detection:
+  classes: ["person", "cat", "dog", "car"]   # what to look for
+  frame_sample_rate: 3                        # run the model on every 3rd frame
+
+faces:
+  match_threshold: 0.45                       # above this = known person
+
+storage:
+  event_cooldown_seconds: 60                  # one row per type per camera per minute
+```
+
+3. **Known faces.** `python register_face.py --name "Anna" anna1.jpg anna2.jpg`
+   — two or three photos from different angles work much better than one.
+
+## Running
+
+```bash
+python main.py --check            # validate the configuration only
+python main.py --check-cameras    # test every camera connection
+python main.py --check-model      # load the YOLO model
+python main.py --check-faces      # load the face model and the known faces
+python main.py                    # start the web server
+python main.py --host 0.0.0.0     # reachable from the home network
+```
+
+Then open <http://localhost:8000/>. Stop with `Ctrl+C` — every camera and
+detection thread shuts down in an orderly fashion. Step-by-step setup:
 [INSTRUCTION.md](INSTRUCTION.md).
 
 ## Endpoints
@@ -141,6 +200,33 @@ main.py      entry point
 register_face.py  CLI for managing known faces
 init_db.py   database creation and migration
 ```
+
+## Known limitations
+
+- **No authentication.** The interface is open to anyone who can reach the port.
+  Use it on your own trusted network only — never forward the port to the
+  internet without putting a reverse proxy with authentication in front of it.
+- **CPU inference is the bottleneck.** With `yolov8n` one frame takes roughly
+  150–250 ms and a face pass adds a similar amount, so a modern desktop CPU
+  comfortably handles two or three cameras at `frame_sample_rate: 3`. More
+  cameras need a stronger CPU, a GPU (`device: "cuda"`), or a higher sample rate.
+- **MJPEG is bandwidth-hungry.** Every viewer gets a full JPEG per frame; three
+  tiles on a phone over mobile data is noticeable. WebRTC/HLS would be lighter
+  but far more complex.
+- **No retention policy.** Event images, face crops and the database grow
+  without bound. Clean up `events/`, `faces/unknown/` and old rows periodically.
+- **Face recognition needs a reasonable face.** Below `faces.min_face_size`
+  (40 px by default) or in strong backlight it will not identify anyone, and a
+  tightly cropped reference photo is often not detected at all.
+- **The event log is deliberately lossy.** The cooldown means a continuous
+  presence produces one row per minute, not one per frame — the point is a
+  readable log, not a complete frame record.
+- **Single process, single host.** SQLite and the in-process threads are sized
+  for a home setup, not for dozens of cameras or several machines.
+- **No notifications yet.** The unknown-face alert is visual only, inside the
+  web interface.
+- **Local time.** Timestamps use the host's local time; there is no timezone
+  handling in the database.
 
 ## Design notes
 
@@ -186,7 +272,7 @@ in order of weight:
 python -m pytest tests -q
 ```
 
-282 tests, no camera hardware and no model download required: the suite
+297 tests, no camera hardware and no model download required: the suite
 generates a video file as a camera source and uses fake YOLO and face models,
 and exercises the HTTP endpoints against a real uvicorn server. If `yolov8n.pt`
 or the InsightFace model pack is present locally, extra suites run the real
@@ -202,4 +288,4 @@ models on sample photos.
 | 4 | YOLOv8 object, animal and person detection | ✅ done |
 | 5 | Face recognition and face capture (known / unknown) | ✅ done |
 | 6 | SQLite + SQLAlchemy, event and file storage | ✅ done |
-| 7 | Tuning, notifications, operations | planned |
+| 7 | Finished web interface: tabs, event list, statistics, alert | ✅ done |

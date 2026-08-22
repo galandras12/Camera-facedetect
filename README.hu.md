@@ -9,8 +9,8 @@ Angol változat: [README.md](README.md) ·
 Telepítési útmutató: [INSTRUCTION.hu.md](INSTRUCTION.hu.md) ·
 Változásnapló: [CHANGELOG.hu.md](CHANGELOG.hu.md)
 
-A rendszer 7 fázisban épül fel. **Jelenlegi állapot: a 6. fázis kész —
-felismerés, arcfelismerés és kereshető eseménynapló.**
+A rendszer 7 fázisban épül fel. **Jelenlegi állapot: mind a 7 fázis kész —
+élő kép, felismerés, arcfelismerés, eseménynapló és kész webes felület.**
 
 ## Mit tud most
 
@@ -82,7 +82,7 @@ felismerés, arcfelismerés és kereshető eseménynapló.**
 - Az `init_db.py` létrehozza, ellenőrzi és migrálja a sémát (új oszlopokat
   adatvesztés nélkül pótol)
 
-**Webes felület (2–6. fázis)**
+**Webes felület (2–7. fázis)**
 - FastAPI szerver, kameránként MJPEG végponttal: `/stream/{camera_id}`
 - Reszponzív CSS grid: kameránként egy csempe, kameranévvel, leírással és
   élő állapotjelzővel
@@ -94,23 +94,82 @@ felismerés, arcfelismerés és kereshető eseménynapló.**
   fel (zöld), illetve hány ismeretlen arcot lát (piros)
 - Az arckeretek a streamre rajzolódnak: zöld a névvel az ismert személynél,
   piros „ismeretlen" felirattal az ismeretlennél
+- Két nézet fülekkel egy oldalon: élő kamerarács és eseménylista
+- Statisztika felül: mai események, aktív kamerák, ismeretlen arcok az elmúlt
+  24 órában, ismert személyek az elmúlt 24 órában
+- Eseménylista kártyákban, előnézeti képpel, kamera/típus/dátum szűréssel,
+  személy kereső mezővel és lapozással; a kártyára kattintva nagyban nyílik a
+  kép az esemény adataival és az arcokkal
+- Piros sáv jelzi, ha az elmúlt percekben ismeretlen arcot látott a rendszer
+- Reszponzív: telefonon is használható, és az élő streamek lekapcsolódnak,
+  amíg az események fül van nyitva, így a rejtett fül nem eszi a sávszélességet
 - Ha egy kamera nem elérhető, a stream nem törik meg: „nincs kép" táblát küld
 
-## Gyors indulás
+## Telepítés
+
+Előfeltétel: **Python 3.11+**, kb. 2 GB szabad hely, és az első futáshoz
+internet (a YOLO súlyfájl és az arcmodell egyszer letöltődik).
 
 ```bash
-python3 -m venv .venv && source .venv/bin/activate
+git clone https://github.com/galandras12/Camera-facedetect.git
+cd Camera-facedetect
+
+python3 -m venv .venv
+source .venv/bin/activate          # Windows: .venv\Scripts\activate
+
 pip install -r requirements.txt
-cp .env.example .env             # töltsd ki a kamera IP-t, felhasználót, jelszót
-python main.py --check-cameras   # kamerák elérhetőségének ellenőrzése
-python main.py --check-model     # a YOLO modell betöltésének ellenőrzése
-python main.py --check-faces     # az arcmodell és az ismert arcok ellenőrzése
-python register_face.py --name "Anna" anna.jpg   # ismert arc regisztrálása
-python init_db.py --info         # az eseménynapló adatbázisának állapota
-python main.py                   # webszerver indítása
 ```
 
-Ezután nyisd meg: <http://localhost:8000/>. Részletek:
+GPU nélküli gépen érdemes előbb a kisebb PyTorch csomagot feltenni:
+
+```bash
+pip install torch torchvision --index-url https://download.pytorch.org/whl/cpu
+pip install -r requirements.txt
+```
+
+## Konfiguráció
+
+1. **Hozzáférési adatok.** `cp .env.example .env`, majd töltsd ki a kamera
+   IP-címét, felhasználónevét és jelszavát. A TAPO kamerákhoz a TAPO appban
+   kell *Kamera fiók* (Beállítások → Speciális beállítások → Kamera fiók).
+   A `.env` git-ignorált.
+2. **Kamerák és működés.** Szerkeszd a `config.yaml`-t — minden beállítás ott
+   van, kommentekkel. Minden `enabled: true` kamera elindul és saját csempét kap:
+
+```yaml
+cameras:
+  - name: "bejarat"
+    description: "Bejárati ajtó"
+    enabled: true
+    rtsp_url: "rtsp://${CAM_BEJARAT_USER}:${CAM_BEJARAT_PASS}@${CAM_BEJARAT_HOST}:554/stream1"
+
+detection:
+  classes: ["person", "cat", "dog", "car"]   # mit keressen
+  frame_sample_rate: 3                        # minden 3. képkockán fusson a modell
+
+faces:
+  match_threshold: 0.45                       # efelett "ismert" a személy
+
+storage:
+  event_cooldown_seconds: 60                  # kameránként/típusonként percenként egy sor
+```
+
+3. **Ismert arcok.** `python register_face.py --name "Anna" anna1.jpg anna2.jpg`
+   — két-három, különböző szögből készült kép sokkal jobb, mint egy.
+
+## Indítás
+
+```bash
+python main.py --check            # csak a konfiguráció ellenőrzése
+python main.py --check-cameras    # minden kamerakapcsolat tesztelése
+python main.py --check-model      # a YOLO modell betöltése
+python main.py --check-faces      # az arcmodell és az ismert arcok betöltése
+python main.py                    # webszerver indítása
+python main.py --host 0.0.0.0     # elérhetővé tétel a házi hálózaton
+```
+
+Ezután nyisd meg: <http://localhost:8000/>. Leállítás `Ctrl+C`-vel — minden
+kamera- és detektáló szál rendezetten leáll. Lépésről lépésre:
 [INSTRUCTION.hu.md](INSTRUCTION.hu.md).
 
 ## Végpontok
@@ -141,6 +200,35 @@ main.py      belépési pont
 register_face.py  parancssori eszköz az ismert arcokhoz
 init_db.py   adatbázis létrehozása és migrálása
 ```
+
+## Ismert korlátok
+
+- **Nincs beléptetés.** A felület bárki számára nyitva áll, aki eléri a portot.
+  Csak a saját, megbízható hálózatodon használd — a portot ne nyisd ki az
+  internet felé beléptetést végző reverse proxy nélkül.
+- **A CPU a szűk keresztmetszet.** A `yolov8n` képkockánként nagyjából
+  150–250 ms, az arcfelismerés hasonló mennyiséget tesz hozzá, tehát egy mai
+  asztali CPU két-három kamerát visz kényelmesen `frame_sample_rate: 3`
+  mellett. Több kamerához erősebb CPU, GPU (`device: "cuda"`) vagy ritkább
+  mintavételezés kell.
+- **Az MJPEG sávszélesség-igényes.** Minden néző teljes JPEG-et kap
+  képkockánként; három csempe telefonon, mobilneten már érezhető. A WebRTC/HLS
+  könnyebb lenne, de lényegesen bonyolultabb.
+- **Nincs megőrzési szabály.** Az esemény-képek, arckivágások és az adatbázis
+  korlátlanul nőnek. Az `events/`, `faces/unknown/` mappákat és a régi sorokat
+  időnként takarítani kell.
+- **Az arcfelismeréshez értékelhető arc kell.** A `faces.min_face_size`
+  (alapból 40 képpont) alatt vagy erős ellenfényben nem azonosít senkit, a
+  szorosan kivágott referencia képen pedig gyakran arcot sem talál.
+- **Az eseménynapló szándékosan hiányos.** A ritkítás miatt a folyamatos
+  jelenlétből percenként egy sor lesz, nem képkockánként egy — a cél az
+  olvasható napló, nem a teljes képkocka-rögzítés.
+- **Egy folyamat, egy gép.** Az SQLite és a folyamaton belüli szálak otthoni
+  méretre vannak szabva, nem több tucat kamerára vagy több gépre.
+- **Még nincs értesítés.** Az ismeretlen arc riasztása csak vizuális, a webes
+  felületen belül.
+- **Helyi idő.** Az időbélyegek a gép helyi idejét használják, időzóna-kezelés
+  nincs az adatbázisban.
 
 ## Tervezési döntések
 
@@ -188,7 +276,7 @@ fontossági sorrendben:
 python -m pytest tests -q
 ```
 
-282 teszt, valódi kamera és modell letöltése nélkül: a tesztek generált
+297 teszt, valódi kamera és modell letöltése nélkül: a tesztek generált
 videófájlt használnak kameraforrásként, valamint hamis YOLO és arcmodellt, a
 HTTP végpontokat pedig igazi uvicorn szerveren keresztül próbálják ki. Ha a
 `yolov8n.pt` vagy az InsightFace modellcsomag elérhető helyben, külön
@@ -204,4 +292,4 @@ tesztkészletek a valódi modelleket is lefuttatják mintaképeken.
 | 4 | YOLOv8 objektum-, állat- és személyfelismerés | ✅ kész |
 | 5 | Arcfelismerés és arcmentés (known / unknown) | ✅ kész |
 | 6 | SQLite + SQLAlchemy, esemény- és fájlmentés | ✅ kész |
-| 7 | Finomhangolás, értesítések, üzemeltetés | tervezett |
+| 7 | Kész webes felület: fülek, eseménylista, statisztika, riasztás | ✅ kész |

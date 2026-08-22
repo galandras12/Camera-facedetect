@@ -234,3 +234,26 @@ class TestStats:
         assert logger_instance.record("bejarat", [detection()], image=frame()) == []
         assert logger_instance.stats.errors == 1
         assert "nincs hely" in logger_instance.stats.last_error
+
+
+class TestFaceImages:
+    def test_face_without_a_saved_image_gets_a_crop(self, event_logger, database, storage_config):
+        """Az arcfelismerő ritkítása miatt kimaradt kép helyett készül egy."""
+        event_logger.record("bejarat", [detection()], [face("Anna", saved_path=None)], image=frame())
+
+        stored = stored_faces(database)
+        assert stored[0].image_path is not None
+        assert "arc_Anna" in stored[0].image_path
+        assert stored_faces(database)[0].image_path.endswith(".jpg")
+
+    def test_existing_face_image_is_reused(self, event_logger, database):
+        event_logger.record(
+            "bejarat", [detection()], [face("Anna", saved_path="/tmp/anna.jpg")], image=frame()
+        )
+
+        assert stored_faces(database)[0].image_path == "/tmp/anna.jpg"
+
+    def test_no_crop_without_an_image(self, event_logger, database):
+        event_logger.record("bejarat", [detection()], [face("Anna")])
+
+        assert stored_faces(database)[0].image_path is None

@@ -268,8 +268,13 @@ class WebConfig:
     port: int = 8000
     stream_fps: float = 10.0
     jpeg_quality: int = 80
+    events_page_size: int = 24
+    unknown_alert_minutes: float = 5.0
 
-    _ALLOWED_KEYS = {"host", "port", "stream_fps", "jpeg_quality"}
+    _ALLOWED_KEYS = {
+        "host", "port", "stream_fps", "jpeg_quality", "events_page_size",
+        "unknown_alert_minutes",
+    }
 
     @classmethod
     def from_dict(cls, data: dict[str, Any]) -> "WebConfig":
@@ -295,11 +300,19 @@ class WebConfig:
                 f"{where}.jpeg_quality 1 és 100 közötti legyen, kapott: {raw_quality!r}"
             )
 
+        page_size = _positive_int(data, "events_page_size", defaults.events_page_size, where)
+        if page_size > 200:
+            raise ConfigError(f"{where}.events_page_size legfeljebb 200 lehet, kapott: {page_size}")
+
         return cls(
             host=str(data.get("host", defaults.host)),
             port=port,
             stream_fps=_positive_number(data, "stream_fps", defaults.stream_fps, where),
             jpeg_quality=jpeg_quality,
+            events_page_size=page_size,
+            unknown_alert_minutes=_positive_number(
+                data, "unknown_alert_minutes", defaults.unknown_alert_minutes, where
+            ),
         )
 
 

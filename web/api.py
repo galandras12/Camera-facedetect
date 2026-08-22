@@ -4,13 +4,16 @@
 - ``GET /api/events/{id}``       egy esemény részletei az arcokkal
 - ``GET /api/events/{id}/image`` az eseményhez tartozó kép
 - ``GET /api/faces/{id}/image``  egy arc képe
+- ``GET /api/stats``             a felület fejlécének statisztikái
+- ``GET /api/filters``           a szűrők választható értékei
 """
 
 from __future__ import annotations
 
 import logging
-from datetime import datetime, time as day_time
+from datetime import datetime, time as day_time, timedelta
 from pathlib import Path
+from typing import Callable
 
 from fastapi import APIRouter, HTTPException, Query, Request
 from fastapi.responses import FileResponse
@@ -18,7 +21,7 @@ from sqlalchemy import func, select
 
 from core.config import StorageConfig
 from storage.database import Database
-from storage.models import Event, FaceEvent
+from storage.models import UNKNOWN_PERSON, Event, FaceEvent
 
 logger = logging.getLogger(__name__)
 
@@ -45,8 +48,16 @@ def parse_moment(value: str | None, end_of_day: bool = False) -> datetime | None
     return parsed
 
 
-def create_router(database: Database, storage: StorageConfig) -> APIRouter:
-    """Az eseménynapló végpontjai a megadott adatbázisra."""
+def create_router(
+    database: Database,
+    storage: StorageConfig,
+    camera_status: "Callable[[], dict] | None" = None,
+) -> APIRouter:
+    """Az eseménynapló végpontjai a megadott adatbázisra.
+
+    :param camera_status: a kamerák állapotát adó függvény a statisztikákhoz
+        (a webes réteg adja át, mert az adatbázis nem tud a kamerákról)
+    """
     router = APIRouter(prefix="/api", tags=["events"])
     allowed_roots = tuple(
         path.resolve() for path in (storage.events_dir, storage.faces_dir)
@@ -115,6 +126,82 @@ def create_router(database: Database, storage: StorageConfig) -> APIRouter:
                 "from": date_from,
                 "to": date_to,
             },
+        }
+
+
+    @router.get("/stats")
+    async def stats() -> dict:
+        """A felület fejlécének számai: mai események, kamerák, ismeretlen arcok."""
+        now = datetime.now()
+        today_start = datetime.combine(now.date(), day_time.min)
+        day_ago = now - timedelta(hours=24)
+
+        with database.session() as session:
+            events_today = (
+                session.scalar(
+                    select(func.count()).select_from(Event).where(Event.timestamp >= today_start)
+                )
+                or 0
+            )
+            unknown_24h = (
+                session.scalar(
+                    select(func.count())
+                    .select_from(FaceEvent)
+                    .join(Event, FaceEvent.event_id == Event.id)
+                    .where(FaceEvent.person_name == UNKNOWN_PERSON, Event.timestamp >= day_ago)
+                )
+                or 0
+            )
+            known_24h = (
+                session.scalar(
+                    select(func.count(func.distinct(FaceEvent.person_name)))
+                    .select_from(FaceEvent)
+                    .join(Event, FaceEvent.event_id == Event.id)
+                    .where(FaceEvent.person_name != UNKNOWN_PERSON, Event.timestamp >= day_ago)
+                )
+                or 0
+            )
+            last_unknown = session.scalars(
+                select(Event)
+                .join(FaceEvent, FaceEvent.event_id == Event.id)
+                .where(FaceEvent.person_name == UNKNOWN_PERSON)
+                .order_by(Event.timestamp.desc())
+                .limit(1)
+            ).first()
+            last_unknown_data = last_unknown.to_dict() if last_unknown else None
+
+        cameras = camera_status() if camera_status else {"active": 0, "total": 0}
+        return {
+            "events_today": events_today,
+            "unknown_faces_24h": unknown_24h,
+            "known_people_24h": known_24h,
+            "cameras_active": cameras.get("active", 0),
+            "cameras_total": cameras.get("total", 0),
+            "last_unknown": last_unknown_data,
+            "generated_at": now.isoformat(timespec="seconds"),
+        }
+
+    @router.get("/filters")
+    async def filters() -> dict:
+        """A szűrőmezők választható értékei az eddigi események alapján."""
+        with database.session() as session:
+            cameras = sorted(
+                value for (value,) in session.execute(select(Event.camera_id).distinct()).all()
+            )
+            types = sorted(
+                value for (value,) in session.execute(select(Event.object_type).distinct()).all()
+            )
+            people = sorted(
+                value
+                for (value,) in session.execute(select(FaceEvent.person_name).distinct()).all()
+                if value != UNKNOWN_PERSON
+            )
+
+        known_cameras = camera_status().get("names", []) if camera_status else []
+        return {
+            "cameras": sorted(set(cameras) | set(known_cameras)),
+            "types": types,
+            "people": people,
         }
 
     @router.get("/events/summary")

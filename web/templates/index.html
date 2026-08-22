@@ -4,97 +4,148 @@
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
   <title>{{ app_name }}</title>
+  <link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'%3E%3Crect width='32' height='32' rx='7' fill='%23191c22'/%3E%3Ccircle cx='16' cy='16' r='7' fill='none' stroke='%234f8cff' stroke-width='2.5'/%3E%3Ccircle cx='16' cy='16' r='2.5' fill='%2334d399'/%3E%3C/svg%3E">
   <link rel="stylesheet" href="/static/style.css">
 </head>
-<body>
-  <header>
-    <h1>{{ app_name }}</h1>
-    <span id="summary" class="status status--unknown">állapot lekérése...</span>
+<body
+  data-events-page-size="{{ events_page_size }}"
+  data-unknown-alert-minutes="{{ unknown_alert_minutes }}"
+>
+  <header class="topbar">
+    <div class="topbar__brand">
+      <span class="topbar__dot" id="live-dot" aria-hidden="true"></span>
+      <h1>{{ app_name }}</h1>
+    </div>
+
+    <nav class="tabs" role="tablist" aria-label="Nézetek">
+      <button class="tab tab--active" role="tab" aria-selected="true" data-view="live">
+        Élő kép
+      </button>
+      <button class="tab" role="tab" aria-selected="false" data-view="events">
+        Események
+      </button>
+    </nav>
+
+    <span id="summary" class="status status--unknown">állapot lekérése…</span>
   </header>
 
+  <!-- Riasztás: ismeretlen arc a közelmúltban -->
+  <div id="alert" class="alert" hidden role="status">
+    <span class="alert__icon" aria-hidden="true">!</span>
+    <span class="alert__text">Ismeretlen arc</span>
+    <button class="alert__action" type="button" id="alert-open">Megnézem</button>
+    <button class="alert__close" type="button" id="alert-dismiss" aria-label="Riasztás elrejtése">×</button>
+  </div>
+
+  <!-- Statisztika: négy szám, amit egy pillantással le lehet olvasni -->
+  <section class="stats" aria-label="Összegzés">
+    <article class="stat">
+      <span class="stat__label">Mai események</span>
+      <span class="stat__value" id="stat-events">–</span>
+    </article>
+    <article class="stat">
+      <span class="stat__label">Aktív kamerák</span>
+      <span class="stat__value" id="stat-cameras">–</span>
+    </article>
+    <article class="stat stat--warning" id="stat-unknown-tile">
+      <span class="stat__label">Ismeretlen arc (24 óra)</span>
+      <span class="stat__value" id="stat-unknown">–</span>
+    </article>
+    <article class="stat">
+      <span class="stat__label">Ismert személy (24 óra)</span>
+      <span class="stat__value" id="stat-known">–</span>
+    </article>
+  </section>
+
   <main>
-    <!-- CSS grid: a csempék száma a képernyő szélességéhez igazodik. -->
-    <div class="grid">
-      {% for camera in cameras %}
-      <figure class="tile" data-camera="{{ camera.name }}">
-        <!-- Az MJPEG stream sima <img> tagben jelenik meg, JavaScript nélkül. -->
-        <img class="tile__image" src="{{ camera.stream_path }}" alt="{{ camera.name }} élő kép">
-        <figcaption class="tile__caption">
-          <span class="tile__name">{{ camera.name }}</span>
-          <span class="tile__status status status--unknown">...</span>
-          <span class="tile__objects"></span>
-          <span class="tile__faces"></span>
-          {% if camera.description %}
-          <span class="tile__description">{{ camera.description }}</span>
-          {% endif %}
-        </figcaption>
-      </figure>
-      {% endfor %}
-    </div>
+    <!-- Élő kamerarács -->
+    <section id="view-live" class="view view--active" role="tabpanel">
+      <div class="grid">
+        {% for camera in cameras %}
+        <figure class="tile" data-camera="{{ camera.name }}">
+          <img
+            class="tile__image"
+            data-stream="{{ camera.stream_path }}"
+            src="{{ camera.stream_path }}"
+            alt="{{ camera.name }} élő kép"
+          >
+          <figcaption class="tile__caption">
+            <span class="tile__name">{{ camera.name }}</span>
+            <span class="tile__status status status--unknown">…</span>
+            <span class="tile__objects"></span>
+            <span class="tile__faces"></span>
+            {% if camera.description %}
+            <span class="tile__description">{{ camera.description }}</span>
+            {% endif %}
+          </figcaption>
+        </figure>
+        {% endfor %}
+      </div>
+    </section>
+
+    <!-- Eseménylista -->
+    <section id="view-events" class="view" role="tabpanel" hidden>
+      <form class="filters" id="filters" autocomplete="off">
+        <label class="field">
+          <span class="field__label">Kamera</span>
+          <select id="filter-camera" name="camera">
+            <option value="">mind</option>
+          </select>
+        </label>
+        <label class="field">
+          <span class="field__label">Típus</span>
+          <select id="filter-type" name="type">
+            <option value="">mind</option>
+          </select>
+        </label>
+        <label class="field">
+          <span class="field__label">Ettől</span>
+          <input type="date" id="filter-from" name="from">
+        </label>
+        <label class="field">
+          <span class="field__label">Eddig</span>
+          <input type="date" id="filter-to" name="to">
+        </label>
+        <label class="field field--grow">
+          <span class="field__label">Személy keresése</span>
+          <input type="search" id="filter-person" name="person" placeholder="pl. Anna" list="people">
+          <datalist id="people"></datalist>
+        </label>
+        <div class="field field--actions">
+          <button type="button" class="button" id="filter-unknown">Csak ismeretlen</button>
+          <button type="button" class="button button--ghost" id="filter-reset">Szűrők törlése</button>
+        </div>
+      </form>
+
+      <p class="events__meta" id="events-meta">Betöltés…</p>
+
+      <div class="events" id="events"></div>
+
+      <nav class="pager" aria-label="Lapozás">
+        <button type="button" class="button" id="page-prev" disabled>← Újabbak</button>
+        <span id="page-info">–</span>
+        <button type="button" class="button" id="page-next" disabled>Régebbiek →</button>
+      </nav>
+    </section>
   </main>
 
   <footer>
-    <p>{{ cameras | length }} kamera. Az élő kép MJPEG streamként érkezik, kameránként külön szálon olvasva; a felismerés kameránként külön szálon fut.</p>
+    <p>
+      {{ cameras | length }} kamera · a felismerés kameránként külön szálon fut ·
+      <a href="/api/events" target="_blank" rel="noopener">API</a>
+    </p>
   </footer>
 
-  <script>
-    // Az állapotjelzők 3 másodpercenként frissülnek a /health végpontról.
-    const summary = document.getElementById("summary");
+  <!-- Nagy kép + részletek -->
+  <div class="lightbox" id="lightbox" hidden>
+    <div class="lightbox__backdrop" data-close></div>
+    <div class="lightbox__panel" role="dialog" aria-modal="true" aria-label="Esemény részletei">
+      <button class="lightbox__close" type="button" data-close aria-label="Bezárás">×</button>
+      <img class="lightbox__image" id="lightbox-image" alt="Esemény képe">
+      <div class="lightbox__details" id="lightbox-details"></div>
+    </div>
+  </div>
 
-    function setBadge(element, text, modifier) {
-      element.textContent = text;
-      element.className = `${element.classList.contains("tile__status") ? "tile__status " : ""}status status--${modifier}`;
-    }
-
-    async function refreshStatus() {
-      try {
-        const response = await fetch("/health", { cache: "no-store" });
-        const data = await response.json();
-
-        setBadge(
-          summary,
-          `${data.cameras_connected}/${data.cameras_total} kamera él`,
-          data.cameras_connected === data.cameras_total ? "online" : "offline"
-        );
-
-        for (const camera of data.cameras) {
-          const tile = document.querySelector(`.tile[data-camera="${camera.camera}"]`);
-          if (!tile) continue;
-          const badge = tile.querySelector(".tile__status");
-          if (camera.connected) {
-            setBadge(badge, `élő - ${camera.fps} FPS`, "online");
-          } else {
-            setBadge(badge, camera.last_error || "csatlakozás...", "offline");
-          }
-
-          // Felismert objektumok, pl. "person x2, dog" - a keretek mellett
-          // szövegesen is látszik, mit talált a modell.
-          const objects = tile.querySelector(".tile__objects");
-          const found = camera.detection ? camera.detection.objects || {} : {};
-          const parts = Object.entries(found).map(
-            ([label, count]) => (count > 1 ? `${label} x${count}` : label)
-          );
-          objects.textContent = parts.join(", ");
-
-          // Felismert arcok: a nevek, illetve az ismeretlenek száma.
-          const faces = tile.querySelector(".tile__faces");
-          const faceInfo = camera.detection ? camera.detection.faces || {} : {};
-          const names = faceInfo.known || [];
-          const unknown = faceInfo.unknown || 0;
-          const labels = [...names];
-          if (unknown > 0) {
-            labels.push(unknown > 1 ? `${unknown} ismeretlen` : "ismeretlen");
-          }
-          faces.textContent = labels.join(" · ");
-          faces.className = names.length ? "tile__faces tile__faces--known" : "tile__faces";
-        }
-      } catch (error) {
-        setBadge(summary, "a szerver nem válaszol", "offline");
-      }
-    }
-
-    refreshStatus();
-    setInterval(refreshStatus, 3000);
-  </script>
+  <script src="/static/app.js"></script>
 </body>
 </html>

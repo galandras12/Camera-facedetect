@@ -210,3 +210,85 @@ class TestSummary:
         assert body["by_type"] == {"person": 1, "dog": 1, "car": 1}
         assert body["by_person"] == {"Anna": 1}
         assert body["latest"]["object_type"] == "person"
+
+
+# ---------------------------------------------------------------------------
+# Statisztikák és szűrő értékek (7. fázis)
+# ---------------------------------------------------------------------------
+class TestStats:
+    @pytest.fixture
+    def client_with_cameras(self, database, seeded, storage_config):
+        """Kliens, ami a kamerák állapotát is ismeri."""
+        app = FastAPI()
+        app.include_router(
+            create_router(
+                database,
+                storage_config,
+                camera_status=lambda: {"active": 1, "total": 2, "names": ["bejarat", "udvar"]},
+            )
+        )
+        with TestClient(app) as test_client:
+            yield test_client
+
+    def test_camera_counts_come_from_the_web_layer(self, client_with_cameras):
+        body = client_with_cameras.get("/api/stats").json()
+
+        assert body["cameras_active"] == 1
+        assert body["cameras_total"] == 2
+
+    def test_today_and_last_24_hours_are_counted(self, database, storage_config):
+        """A mai eseményeket és a 24 órán belüli ismeretlen arcokat számoljuk."""
+        now = datetime.now()
+        with database.session() as session:
+            fresh = Event(camera_id="bejarat", object_type="person", timestamp=now)
+            fresh.faces.append(FaceEvent(person_name="unknown", similarity=0.1))
+            fresh.faces.append(FaceEvent(person_name="Anna", similarity=0.9))
+            session.add(fresh)
+
+            old = Event(
+                camera_id="bejarat", object_type="person", timestamp=now - timedelta(days=3)
+            )
+            old.faces.append(FaceEvent(person_name="unknown", similarity=0.1))
+            session.add(old)
+
+        app = FastAPI()
+        app.include_router(create_router(database, storage_config))
+        with TestClient(app) as client:
+            body = client.get("/api/stats").json()
+
+        assert body["events_today"] == 1
+        assert body["unknown_faces_24h"] == 1, "a 3 napos ismeretlen arc nem számít bele"
+        assert body["known_people_24h"] == 1
+        assert body["last_unknown"]["camera_id"] == "bejarat"
+
+    def test_empty_database_gives_zeros(self, database, storage_config):
+        app = FastAPI()
+        app.include_router(create_router(database, storage_config))
+        with TestClient(app) as client:
+            body = client.get("/api/stats").json()
+
+        assert body["events_today"] == 0
+        assert body["unknown_faces_24h"] == 0
+        assert body["last_unknown"] is None
+
+
+class TestFilterOptions:
+    def test_values_come_from_the_events(self, client):
+        body = client.get("/api/filters").json()
+
+        assert body["cameras"] == ["bejarat", "udvar"]
+        assert body["types"] == ["car", "dog", "person"]
+        assert body["people"] == ["Anna"], "az 'unknown' nem személynév"
+
+    def test_configured_cameras_are_included(self, database, seeded, storage_config):
+        """Egy még eseménnyel nem rendelkező kamera is választható legyen."""
+        app = FastAPI()
+        app.include_router(
+            create_router(
+                database, storage_config, camera_status=lambda: {"names": ["uj_kamera"]}
+            )
+        )
+        with TestClient(app) as client:
+            body = client.get("/api/filters").json()
+
+        assert "uj_kamera" in body["cameras"]

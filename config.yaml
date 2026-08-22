@@ -64,6 +64,8 @@ web:
   port: 8000
   stream_fps: 10                  # az MJPEG streamben küldött képkocka/mp
   jpeg_quality: 80                # 1-100, nagyobb = szebb kép, több sávszélesség
+  events_page_size: 24            # az eseménylista oldalankénti elemszáma
+  unknown_alert_minutes: 5        # ennyi percen belüli ismeretlen arcra riaszt a felület
 
 # ---------------------------------------------------------------------------
 # Objektumfelismerés (YOLOv8)

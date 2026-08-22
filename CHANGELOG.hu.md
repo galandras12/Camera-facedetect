@@ -3,9 +3,56 @@
 Angol változat: [CHANGELOG.md](CHANGELOG.md)
 
 A projekt minden lényeges változása, fejlesztési fázisok szerint csoportosítva.
-A rendszer 7 fázisban épül fel; az 1–6. fázis elkészült.
+A rendszer 7 fázisban épül fel; mindegyik elkészült.
 
 ## [Kezdeti fázisok]
+
+### 7. fázis — Végleges webes felület
+
+**Elrendezés**
+- Egy oldal, két nézet fülekkel: élő kamerarács és eseménylista; fülváltáskor a
+  rejtett nézet MJPEG kapcsolatai elengedődnek, így az eseménylistán hagyott
+  telefon nem tölt tovább videót
+- Négy statisztika felül: mai események, aktív kamerák, ismeretlen arcok az
+  elmúlt 24 órában, ismert személyek az elmúlt 24 órában
+- Piros riasztó sáv, ha a `web.unknown_alert_minutes` percen belül ismeretlen
+  arcot látott a rendszer, ugrással az adott eseményre és elrejtés gombbal
+- Reszponzív elrendezés: 720 képpont alatt egyoszlopos rács, kétoszlopos
+  statisztika és egymás alá tördelt szűrősáv
+- A felület logikája a `web/static/app.js` fájlba került (sima JavaScript,
+  build lépés nélkül); beágyazott SVG favicon váltja ki a korábbi 404-et
+
+**Eseménylista**
+- Kártyák előnézeti képpel, kamerával, időponttal, magabiztossággal és az
+  arcok számával
+- Szűrők kamerára, objektumtípusra és dátumtartományra, személy kereső mező
+  javaslatokkal, valamint egy *Csak ismeretlen* gyorsgomb
+- Lapozás a `web.events_page_size` szerinti oldalmérettel
+- A kártyára kattintva nagyban nyílik a kép az esemény adataival és az arcokkal
+  (zöld az ismert névnél, piros az ismeretlennél); Escape vagy kattintás a
+  képen kívülre bezárja
+
+**API**
+- `GET /api/stats` — a statisztika sor számai, benne az utolsó ismeretlen arc
+  a riasztó sávhoz
+- `GET /api/filters` — a szűrők választható értékei, az eseménnyel még nem
+  rendelkező kamerákkal együtt
+
+**Eseménynapló**
+- Azok az arc sorok, amikhez a felismerő nem mentett képet, mostantól kapnak
+  egy kivágást az esemény mappájába, így a felületen minden archoz van kép
+
+**Konfiguráció**
+- Új `web` kulcsok: `events_page_size`, `unknown_alert_minutes`
+
+**Dokumentáció**
+- A `README.md` telepítés, konfiguráció, indítás és ismert korlátok köré
+  szervezve, mindkét nyelven
+
+**Tesztek**
+- Összesen 297 teszt; új készletek a statisztika és szűrő végpontokra, valamint
+  az oldal szerkezetére (fülek, statisztika, szűrők, riasztás, nagy kép,
+  mobil szabályok)
 
 ### 6. fázis — Adatbázis és eseménynapló
 
@@ -306,4 +353,7 @@ A rendszer 7 fázisban épül fel; az 1–6. fázis elkészült.
 
 ## [Tervezett]
 
-- 7. fázis — Finomhangolás, értesítések, üzemeltetés
+- GPU / Coral TPU gyorsítás a felismeréshez
+- Email vagy push értesítés ismeretlen arcra
+- Megőrzési szabály a régi képekhez és eseményekhez
+- Beléptetés a webes felület elé
